@@ -89,9 +89,38 @@ CONFIG_NSS_MEM_PROFILE_HIGH=y
 # 当前 13 台客户端在线也没有内存压力，因此本仓库不做，留作已知项。
 
 ##### 用户要求编进固件的软件（第一次编译 manifest 已验证全部生效）#####
-CONFIG_PACKAGE_adguardhome=y
-CONFIG_PACKAGE_luci-app-adguardhome=y
-CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y
+##### AdGuard Home：2026-11-22 起改由「AdGuard Home 管理中心」插件接管 #####
+# 用户在路由器上装了第三方插件 luci-app-adguardhome-lite
+# （https://github.com/Ozero-top/luci-app-adguardhome-lite），它取代老的 luci-app-adguardhome：
+# 自带 init 服务、DNS 接管、内核安装/更新、过滤规则、运行看护与统计，
+# Makefile 里写着 CONFLICTS:=luci-app-adguardhome。
+#
+# 实机核查（2026-11-22，192.168.1.121）：
+#   - /etc/init.d/adguardhome 已被插件的 legacy_cleanup 删掉，
+#     /etc/rc.d 里只剩 K01adguardhome_lite / S95adguardhome_lite；
+#   - 它把原来那份 /usr/bin/AdGuardHome 当成「旧内核」搬进
+#     /etc/adguardhome_lite/legacy-backup-<时间戳>/（已搬回原位，否则重启就起不来）；
+#   - 服务跑 v1.0.0，占 :53 与 :3000，dnsmasq 被挪到 1745，
+#     nft 里有 agh_dns_redirect 链，dns_mode=passwall（AGH 53 → PassWall 分流）。
+#
+# 所以固件侧三件事：
+#   1) 不再编 luci-app-adguardhome 与其中文包（与 lite 冲突，功能已被完全取代）；
+#   2) 不再编 adguardhome 本体包 —— 免得镜像同时带 0.107.79 和 /etc/init.d/adguardhome，
+#      在 lite 之外再抢一次 :53。AGH 二进制仍由 workflow 每次抓官方 latest 放进
+#      files/usr/bin/AdGuardHome，这正是 lite 读取的 binpath，刷完即可用；
+#   3) 编进 luci-app-adguardhome-lite（workflow 克隆上游后把 src/luci-app-adguardhome-lite
+#      拷进 package/，该仓库根目录没有 Makefile，包在子目录里）。
+#
+# 它的 LUCI_DEPENDS：luci-base + luci-compat + luci-lib-jsonc + curl + wget-ssl + ca-bundle
+# （luci-compat / luci-lib-jsonc 由 passwall 带入，curl / ca-bundle 本节已选）。
+# 配置侧全在 /etc、刷机保留：/etc/config/adguardhome_lite（lite 的 uci）、
+# /etc/adguardhome/adguardhome.yaml（已写进 /etc/sysupgrade.conf）。
+# 内核 /usr/bin/AdGuardHome 靠 overlay + sysupgrade 白名单，插件「内核更新」随时换版。
+# CONFIG_PACKAGE_adguardhome is not set
+# CONFIG_PACKAGE_luci-app-adguardhome is not set
+# CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn is not set
+CONFIG_PACKAGE_luci-app-adguardhome-lite=y
+CONFIG_PACKAGE_wget-ssl=y
 CONFIG_PACKAGE_smartdns=y
 CONFIG_PACKAGE_luci-app-smartdns=y
 CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y
@@ -139,7 +168,7 @@ CONFIG_PACKAGE_luci-i18n-vantage-zh-cn=y
 # 刷机后推荐：apk add sing-box luci-app-homeproxy
 # 注意：当前是 DNS 旁路由，只有 DNS 查询经过本机，代理只能做显式代理
 #   （客户端手动指向），不要开 TUN / 透明代理 / 内置 DNS 抢 :53，
-#   否则会破坏 AGH :53 -> SmartDNS :6053 的链路。
+#   否则会破坏 AGH :53 → 上游（SmartDNS :15355 / dnsmasq :1745）这条链路。
 
 ##### Passwall（2026-11-18 改判：编进固件）#####
 # 为什么改判：2026-11-18 刷机实测——sysupgrade 只保留 /etc 侧配置
@@ -165,7 +194,7 @@ CONFIG_PACKAGE_luci-i18n-vantage-zh-cn=y
 #             Geoview 例外：passwall 的 config 段是 `default y if aarch64||arm...`，
 #                          显式 not set 也压不住，会固定带一份 7.2MB 的 /usr/bin/geoview
 #                          （现网镜像同款），属于可接受的固定成本。
-#   辅助      SmartDNS=y（镜像本就带同一份 smartdns，是 AGH 之后 :6053 的解析链路，
+#   辅助      SmartDNS=y（镜像本就带同一份 smartdns，是 AGH :53 之后 :15355 的解析链路，
 #                        这个开关只是让插件认得出它，不额外增加体积）
 #             Simple-Obfs=n / Haproxy=n（基础功能用不到）
 #   Geo 数据  V2ray-Geodata=n              （geoip.dat + geosite.dat 20MB 级，
