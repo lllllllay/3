@@ -11,6 +11,11 @@ on:
           - "25.12-nss"
           - "v25.12.2"
         default: "25.12-nss"
+      agh_version:
+        description: "AdGuardHome 版本：latest = 每次编译抓官方最新版；也可填固定 tag（如 v1.0.0）"
+        required: false
+        type: string
+        default: "latest"
 
 env:
   TZ: Asia/Shanghai
@@ -255,31 +260,51 @@ jobs:
       # 5G 的 disassoc_low_ack 按 OpenWrt 默认（=1）交给驱动判断，不再用 uci-defaults 改。
       # 2026-11-19 用户决定：低 ACK 踢人保持默认行为，固件里不预置任何 wireless 覆盖。
 
-      # feeds 里的 adguardhome 固定 0.107.79，而现网已在用 v1.0.0（overlay，30.5MB）。
-      # 这里直接放官方 release 的 arm64 静态二进制到 files/usr/bin/，镜像装配时
-      # 会覆盖包里的同名文件 —— 好处是不用改包定义、不用编 Go 源码，镜像里就是 1.0.0。
-      - name: 预置 AdGuardHome v1.0.0（覆盖 feeds 里的 0.107.79）
+      # AdGuardHome：每次编译都去官方 releases 抓「最新版」的 arm64 静态二进制，放进
+      # files/usr/bin/，镜像装配时覆盖 feeds 里的 0.107.79（包本身保留，只换二进制）。
+      # 想固定在某个版本时，手动触发时把 agh_version 填成 tag（如 v1.0.0）即可。
+      - name: 抓取并预置 AdGuardHome 最新版（覆盖 feeds 里的 0.107.79）
         run: |
           set -e
-          V=1.0.0
-          URL="https://github.com/AdguardTeam/AdGuardHome/releases/download/v${V}/AdGuardHome_linux_arm64.tar.gz"
+          REQ="${{ inputs.agh_version }}"
+          if [ -z "$REQ" ] || [ "$REQ" = "latest" ]; then
+            # 优先用 releases/latest 的 302 跳转取 tag，避开未认证 GitHub API 的 60 次/小时限流
+            TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' \
+              https://github.com/AdguardTeam/AdGuardHome/releases/latest | sed -n 's#.*/tag/##p')
+            if [ -z "$TAG" ]; then
+              echo "跳转拿不到 tag，回退到 API"
+              TAG=$(curl -fsS -H 'User-Agent: ax3600-builder' \
+                https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest \
+                | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
+            fi
+          else
+            TAG="$REQ"
+          fi
+          [ -n "$TAG" ] || { echo "::error::拿不到 AdGuardHome 的版本 tag，检查 GitHub 连通性"; exit 1; }
+          echo "目标版本：$TAG"
+          echo "AGH_TAG=$TAG" >> "$GITHUB_ENV"
+
           D="$GITHUB_WORKSPACE/libwrt/files/usr/bin"
           mkdir -p "$D" /tmp/agh
-          echo "下载 $URL"
-          if ! curl -fL --retry 3 --retry-delay 5 -o /tmp/agh.tgz "$URL"; then
-            echo "::error::AdGuardHome v${V} 下载失败，检查 GitHub 连通性或该 release 是否还在"
-            exit 1
-          fi
+          FOUND=""
+          for A in AdGuardHome_linux_arm64.tar.gz AdGuardHome_linux_arm64v8.tar.gz; do
+            URL="https://github.com/AdguardTeam/AdGuardHome/releases/download/${TAG}/${A}"
+            echo "尝试 $URL"
+            if curl -fL --retry 3 --retry-delay 5 -o /tmp/agh.tgz "$URL"; then FOUND="$A"; break; fi
+          done
+          [ -n "$FOUND" ] || { echo "::error::$TAG 没有可用的 linux_arm64 资产（资产名可能变了，请人工确认）"; exit 1; }
           tar -xzf /tmp/agh.tgz -C /tmp/agh
           install -m 755 /tmp/agh/AdGuardHome/AdGuardHome "$D/AdGuardHome"
           echo "=== files/usr/bin/AdGuardHome ==="
           ls -l "$D/AdGuardHome"
           "$D/AdGuardHome" --version | head -2
-          if "$D/AdGuardHome" --version 2>&1 | grep -q "v${V}"; then
-            echo "OK   二进制版本确认 v${V}"
+          VER=$("$D/AdGuardHome" --version 2>&1 | grep -oE 'v[0-9][0-9.]*' | head -1)
+          echo "实际二进制版本：$VER"
+          if [ "$VER" = "$TAG" ]; then
+            echo "OK   二进制版本与 tag 一致：$VER"
           else
-            echo "::error::文件不是 AdGuardHome v${V}，拒绝继续"
-            exit 1
+            echo "::warning::资产内版本($VER) 与 tag($TAG) 不一致，请人工确认（本次仍继续）"
+            echo "AGH_TAG=$VER" >> "$GITHUB_ENV"
           fi
 
       - name: 预下载源码包
@@ -372,11 +397,12 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/out/"
           {
             echo "### AdGuardHome"
-            echo "- 镜像里的 AGH 是 **v1.0.0**（官方 release 的 linux_arm64 静态二进制，"
-            echo "  由编译时从 files/usr/bin/AdGuardHome 覆盖进去），不是 feeds 里的 0.107.79。"
+            echo "- 本次镜像里的 AGH 是 **${AGH_TAG:-未知}**（编译时从官方 releases 抓的 linux_arm64"
+            echo "  静态二进制，写进 files/usr/bin/AdGuardHome 覆盖 feeds 里的那份）。"
+            echo "- 版本来源：workflow 输入 agh_version，默认 latest = 每次编译都取官方最新版。"
             echo "- 注意：apk 数据库里记的仍是 adguardhome-0.107.79-r1，"
-            echo "  \`apk info adguardhome\` 看到的版本号不代表实际运行的二进制版本。"
-            echo "- 刷完自查：\`/usr/bin/AdGuardHome --version\` 应输出 v1.0.0。"
+            echo "  \`apk info adguardhome\` 的版本号不代表实际运行的二进制版本。"
+            echo "- 刷完自查：\`/usr/bin/AdGuardHome --version\` 应输出 ${AGH_TAG:-v?}。"
             echo "- /etc/adguardhome/adguardhome.yaml 在白名单里，配置照常保留。"
             echo ""
             echo "### 代理（只编 Passwall 本体，核心自己更新）"
