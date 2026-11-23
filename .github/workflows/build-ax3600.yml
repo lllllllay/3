@@ -11,11 +11,6 @@ on:
           - "25.12-nss"
           - "v25.12.2"
         default: "25.12-nss"
-      agh_version:
-        description: "AdGuardHome 版本：latest = 每次编译抓官方最新版；也可填固定 tag（如 v1.0.0）"
-        required: false
-        type: string
-        default: "latest"
 
 env:
   TZ: Asia/Shanghai
@@ -291,54 +286,16 @@ jobs:
       # 5G 的 disassoc_low_ack 按 OpenWrt 默认（=1）交给驱动判断，不再用 uci-defaults 改。
       # 2026-11-19 用户决定：低 ACK 踢人保持默认行为，固件里不预置任何 wireless 覆盖。
 
-      # AdGuardHome：每次编译都去官方 releases 抓「最新版」的 arm64 静态二进制，放进
-      # files/usr/bin/AdGuardHome。2026-11-22 起 adguardhome 本体包不再编（避免和
-      # luci-app-adguardhome-lite 抢 :53 / 双 init），所以这份二进制是镜像里 AGH 的唯一来源，
-      # 路径正好等于 lite 的 binpath，刷完即可用；以后在插件「内核」页随时换版。
-      # 想固定在某个版本时，手动触发时把 agh_version 填成 tag（如 v1.0.0）即可。
-      - name: 抓取并预置 AdGuardHome 最新版（镜像里 AGH 二进制的唯一来源）
-        run: |
-          set -e
-          REQ="${{ inputs.agh_version }}"
-          if [ -z "$REQ" ] || [ "$REQ" = "latest" ]; then
-            # 优先用 releases/latest 的 302 跳转取 tag，避开未认证 GitHub API 的 60 次/小时限流
-            TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' \
-              https://github.com/AdguardTeam/AdGuardHome/releases/latest | sed -n 's#.*/tag/##p')
-            if [ -z "$TAG" ]; then
-              echo "跳转拿不到 tag，回退到 API"
-              TAG=$(curl -fsS -H 'User-Agent: ax3600-builder' \
-                https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest \
-                | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
-            fi
-          else
-            TAG="$REQ"
-          fi
-          [ -n "$TAG" ] || { echo "::error::拿不到 AdGuardHome 的版本 tag，检查 GitHub 连通性"; exit 1; }
-          echo "目标版本：$TAG"
-          echo "AGH_TAG=$TAG" >> "$GITHUB_ENV"
-
-          D="$GITHUB_WORKSPACE/libwrt/files/usr/bin"
-          mkdir -p "$D" /tmp/agh
-          FOUND=""
-          for A in AdGuardHome_linux_arm64.tar.gz AdGuardHome_linux_arm64v8.tar.gz; do
-            URL="https://github.com/AdguardTeam/AdGuardHome/releases/download/${TAG}/${A}"
-            echo "尝试 $URL"
-            if curl -fL --retry 3 --retry-delay 5 -o /tmp/agh.tgz "$URL"; then FOUND="$A"; break; fi
-          done
-          [ -n "$FOUND" ] || { echo "::error::$TAG 没有可用的 linux_arm64 资产（资产名可能变了，请人工确认）"; exit 1; }
-          tar -xzf /tmp/agh.tgz -C /tmp/agh
-          install -m 755 /tmp/agh/AdGuardHome/AdGuardHome "$D/AdGuardHome"
-          echo "=== files/usr/bin/AdGuardHome ==="
-          ls -l "$D/AdGuardHome"
-          "$D/AdGuardHome" --version | head -2
-          VER=$("$D/AdGuardHome" --version 2>&1 | grep -oE 'v[0-9][0-9.]*' | head -1)
-          echo "实际二进制版本：$VER"
-          if [ "$VER" = "$TAG" ]; then
-            echo "OK   二进制版本与 tag 一致：$VER"
-          else
-            echo "::warning::资产内版本($VER) 与 tag($TAG) 不一致，请人工确认（本次仍继续）"
-            echo "AGH_TAG=$VER" >> "$GITHUB_ENV"
-          fi
+      # AdGuardHome 内核：2026-11-23 起【不再预置】。
+      # 用户已改用 luci-app-adguardhome-lite 自带的「内核安装/更新」（它的 update_core.sh
+      # 从 static.adguard.com/adguardhome/release 直取，GitHub 只用作回退，走 gh-proxy），
+      # 内核落在 /usr/bin/AdGuardHome/AdGuardHome（目录式布局）——和之前在
+      # files/usr/bin/AdGuardHome 放同名「文件」正好打架：镜像里是文件，插件要的是目录，
+      # mkdir 会静默失败、插件报「未找到可执行内核」。
+      # 所以镜像里只带插件本体，内核完全交给插件在设备上装，靠 /etc/sysupgrade.conf 的
+      # /usr/bin/AdGuardHome 一条保留（文件/目录两种形态都能保住），刷机不会丢内核。
+      # 代价：恢复出厂 / 刷机带 -n 时首启没有内核，进插件页点一次「安装内核」即可。
+      # 顺带省掉镜像里 30MB，固件回到 ~27MB 量级。
 
       - name: 预下载源码包
         working-directory: libwrt
@@ -427,7 +384,7 @@ jobs:
           if grep -qE '^(luci-app-adguardhome|adguardhome) ' "$B"/*.manifest; then
             echo "::warning::manifest 里还有旧 AGH 前端或本体包，会与 lite 抢 :53，检查 target 默认包集"
           else
-            echo "OK   旧 luci-app-adguardhome 与 adguardhome 都不在镜像里（只有 lite + files/ 里的二进制）"
+            echo "OK   旧 luci-app-adguardhome 与 adguardhome 都不在镜像里（只有 lite 插件本体，内核由插件装）"
           fi
           FW=$(find "$B" -maxdepth 1 -type f \
             -name '*xiaomi_ax3600-stock*squashfs-sysupgrade*.bin' -print -quit)
@@ -440,18 +397,18 @@ jobs:
           cp "$B"/*.manifest "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           ls -lh "$GITHUB_WORKSPACE/out/"
           {
-            echo "### AdGuardHome（由 luci-app-adguardhome-lite 独家接管）"
-            echo "- 镜像里的 AGH 二进制是 **${AGH_TAG:-未知}**（编译时从官方 releases 抓的 linux_arm64"
-            echo "  静态二进制，写进 files/usr/bin/AdGuardHome）。"
-            echo "- 版本来源：workflow 输入 agh_version，默认 latest = 每次编译都取官方最新版。"
-            echo "- 旧 luci-app-adguardhome / adguardhome 本体包都【不编】：前者与 lite 冲突，"
-            echo "  后者会带一份 0.107.79 与 /etc/init.d/adguardhome，跟 lite 抢 :53。"
-            echo "- 所以 \`apk info adguardhome\` 会报未安装，这是预期；看实际版本用"
-            echo "  \`/usr/bin/AdGuardHome --version\`，应输出 ${AGH_TAG:-v?}。"
+            echo "### AdGuardHome（由 luci-app-adguardhome-lite 独家接管，镜像不带内核）"
+            echo "- 镜像里只有插件本体（luci-app-adguardhome-lite），【没有】AGH 二进制："
+            echo "  官方 adguardhome 包与旧 luci-app-adguardhome 都不编，编译期也不再预置二进制。"
+            echo "- 内核由插件自己装/更新（update_core.sh：static.adguard.com 正式版为主、"
+            echo "  GitHub latest 为回退、可走 gh-proxy），默认落在 /usr/bin/AdGuardHome/AdGuardHome。"
+            echo "- 所以 \`apk info adguardhome\` 会报未安装、镜像里 \`/usr/bin/AdGuardHome\` 不存在，都属预期。"
+            echo "- 刷机（保留配置）不会丢内核：/usr/bin/AdGuardHome 在 /etc/sysupgrade.conf 白名单里；"
+            echo "  只有恢复出厂 / 带 -n 刷机时才需要在插件页点一次「安装内核」。"
             echo "- 服务由 lite 的 init 管理：/etc/init.d/adguardhome_lite（START=95），"
             echo "  配置在 /etc/config/adguardhome_lite + /etc/adguardhome/adguardhome.yaml（都在 /etc，刷机保留）。"
-            echo "- 插件面板：LuCI 菜单「服务 → AdGuard Home 管理中心」，不再需要直接访问 :3000。"
-            echo "- 内核以后要升级，在插件「内核」页点更新即可（它会自己从 GitHub 抓并保留回滚）。"
+            echo "- 插件面板：LuCI 菜单「服务 → AdGuard Home 管理中心」，不需要再直接访问 :3000。"
+            echo "- 内核版本以插件页面显示（或 \`/usr/bin/AdGuardHome/AdGuardHome --version\`）为准。"
             echo ""
             echo "### 代理（只编 Passwall 本体，核心自己更新）"
             echo "- 本镜像内置：luci-app-passwall 26.11.11 + luci-i18n-passwall-zh-cn，"
