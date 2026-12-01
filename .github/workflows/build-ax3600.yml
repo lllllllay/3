@@ -169,6 +169,15 @@ jobs:
           echo "  现网已卸：luci-app-passwall / luci-i18n-passwall / smartdns / luci-app-smartdns /"
           echo "            chinadns-ng / dns2socks / ipt2socks / microsocks / geoview / tcping"
           echo "  内核：6.12.118（本次基线随分支走，可能略有差异，不影响已有配置）"
+          echo "=== WireGuard 内核模块定义（2026-12-01：依赖编进固件，本体手动装）==="
+          # kmod 与内核 vermagic 绑定、现网 apk 源又不发布 kmod，
+          # 所以 kmod-wireguard 必须在源码树里有这个 KernelPackage，否则 CONFIG_PACKAGE_kmod-wireguard
+          # 是个无效符号，make defconfig 会静默丢掉（断言 2 会抓到）。
+          if grep -rqE 'define KernelPackage/wireguard' package/kernel/linux/modules/; then
+            grep -rh -A7 'define KernelPackage/wireguard$' package/kernel/linux/modules/ | head -12
+          else
+            echo "::error::源码树里找不到 KernelPackage/wireguard，kmod-wireguard 无法编入"; exit 1
+          fi
           echo "=== 后续 apk 可装包（只需源里有，不写进 .config）==="
           for p in sing-box luci-app-homeproxy luci-app-openclash luci-compat unzip; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
@@ -206,7 +215,10 @@ jobs:
                    CONFIG_PACKAGE_luci-compat=y CONFIG_PACKAGE_luci-lib-jsonc=y \
                    CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y \
                    CONFIG_PACKAGE_tailscale=y CONFIG_PACKAGE_luci-app-tailscale-community=y \
-                   CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y; do
+                   CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y \
+                   CONFIG_PACKAGE_kmod-wireguard=y CONFIG_PACKAGE_kmod-crypto-lib-chacha20poly1305=y \
+                   CONFIG_PACKAGE_kmod-crypto-lib-curve25519=y CONFIG_PACKAGE_kmod-udptunnel4=y \
+                   CONFIG_PACKAGE_kmod-udptunnel6=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
@@ -415,6 +427,17 @@ jobs:
           else
             echo "::warning::tailscale 的 LuCI 前端没进镜像，只能命令行操作"
           fi
+          echo "=== WireGuard 复核（kmod 随镜像，userspace 按用户要求不放）==="
+          if grep -qE '^kmod-wireguard ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 kmod-wireguard —— 刷完 apk add wireguard-tools 时依赖能解析"
+          else
+            echo "::error::manifest 里没有 kmod-wireguard：设备上 apk add wireguard-tools 会因 +kmod-wireguard 无法满足而失败"; exit 1
+          fi
+          if grep -qE '^(wireguard-tools|luci-proto-wireguard|rpcd-mod-wireguard) ' "$B"/*.manifest; then
+            echo "::warning::镜像里带上了 WireGuard 的 userspace，用户本打算刷完手动装，检查是谁把它拉进来的"
+          else
+            echo "OK   wireguard-tools / luci-proto-wireguard 都不在镜像里（按用户要求留给手动安装）"
+          fi
           echo "=== files/ 覆盖核对（tailscale init 必须与设备一致：内核模式，无 --tun）==="
           if grep -q 'userspace-networking' "$GITHUB_WORKSPACE/libwrt/files/etc/init.d/tailscale"; then
             echo "::warning::files 里的 tailscale init 还带 userspace-networking，与设备（内核模式）不一致"
@@ -483,6 +506,14 @@ jobs:
             echo "- /usr/bin/tailscale-autoapprove.sh 已编进固件；API token 在 /root/.ts_api_token，"
             echo "  属敏感文件、不在白名单，重装后自己写一次。"
             echo ""
+            echo "### WireGuard（依赖随镜像，本体手动装）"
+            echo "- 镜像里有 kmod-wireguard + kmod-crypto-lib-chacha20poly1305 / curve25519 + kmod-udptunnel4/6，"
+            echo "  也就是 \`wireguard.ko\` 及其依赖链，vermagic 与本内核严格一致。"
+            echo "- 【没有】wireguard-tools / luci-proto-wireguard：刷完自己装即可"
+            echo "    apk add wireguard-tools luci-proto-wireguard"
+            echo "  （现网源不发布任何 kmod，所以只有内核模块编进镜像，这条命令才可能成功）"
+            echo "- 装完确认：\`lsmod | grep wireguard\`、\`wg --version\`；LuCI 里「网络 → 接口 → 添加 → WireGuard VPN」。"
+            echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
             echo "- AGH 补内核脚本、五个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
             echo "  rc.local、crontabs/root、sysctl.conf、sysctl.d/90-router-tune.conf 全部编进镜像。"
@@ -517,6 +548,9 @@ jobs:
           # 基线取自实机 apk list --installed（2026-12-01 复核），只列与能力相关的 kmod：
           # 隧道 / 诊断 / nft 扩展 / QoS / NSS 卸载 / 无线。缺任何一个都会让现网功能退化。
           BASE='kmod-tun
+          kmod-wireguard
+          kmod-udptunnel4
+          kmod-udptunnel6
           kmod-inet-diag
           kmod-netlink-diag
           kmod-unix-diag
@@ -561,3 +595,5 @@ jobs:
             exit 1
           fi
           echo "OK   基线 kmod 全部在固件内"
+          echo "=== WireGuard 依赖链取证（内核可能内建，故只打印不拦）==="
+          printf '%s\n' "$CLEAN" | grep -E 'crypto-lib-(chacha20poly1305|curve25519)|^wireguard' || echo "NOTE 未在 manifest 单独出现（可能已内建进 wireguard.ko 或内核）"
