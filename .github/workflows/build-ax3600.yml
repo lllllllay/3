@@ -453,7 +453,7 @@ jobs:
             echo ""
             echo "### 代理（本版不含，和现网一致）"
             echo "- Passwall / SmartDNS 已于 2026-12-01 在设备上卸载，本镜像不再编它们，"
-            echo "  也不再追加 passwall 的两个 feed，镜像比上一版小约 35MB。"
+            echo "  也不再追加 passwall 的两个 feed，镜像约小 15MB（passwall 本体 + geoview 7.2MB + smartdns + 依赖）。"
             echo "- 想装回来：设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn（现网源有 26.11.23），"
             echo "  协议核心照旧进「组件更新」自己装。要长期编进固件，把 config.seed 里那段注释恢复即可。"
             echo "- DNS 链路：客户端 → AGH :53 → (阿里/腾讯 DoH)；内网 /lan/ 走 dnsmasq :1745。"
