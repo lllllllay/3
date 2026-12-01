@@ -20,7 +20,7 @@ jobs:
     # 依赖清单含 libncurses5-dev 等 22.04 专用包，不能贸然切 24.04。
     # 注意：ubuntu-22.04 自 2026-09-17 起进入弃用期，2027-04-17 彻底移除，
     # 期间可能排队变慢；若该标签不可用，需同步改依赖清单后再切换。
-    # 固件不编 OpenClash / ruby，编译量回到常规规模；350min 保留作余量。
+    # 固件不编代理前端（Passwall / SmartDNS 已于 2026-12-01 整块移除），编译量回到常规规模。
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
@@ -68,14 +68,18 @@ jobs:
 
       - name: 应用固件侧文件覆盖（files/）
         run: |
-          # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（在装完所有包之后），
+          # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（装完所有包之后），
           # 所以这里放的都是"设备上手工改过、且必须跟固件一致"的文件：
-          #   etc/aghcore_install.sh        AGH 内核补装（支持 beta 通道）
-          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger}.sh
-          #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时（缺了就只能靠 LuCI 硬刷）
-          #   etc/config/tailscale + etc/init.d/tailscale  tailscale 的 userspace-networking 配置
+          #   etc/aghcore_install.sh        AGH 内核补装（跟随 uci 的 beta/stable 通道）
+          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger,tailscale-autoapprove}.sh
+          #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
+          #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
+          #   etc/rc.local                  开机补 AGH 内核 + br-lan 的 GRO/UDP 优化
+          #   etc/crontabs/root             看护与备份的定时任务
+          #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
           # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
           # 白名单一丢就全没（11-28 那次刷机后 /www/cgi-bin/flashnow 就是这么消失的）。
+          # /etc/sysctl.d 更是不在备份范围，只能随固件走。
           if [ ! -d "$GITHUB_WORKSPACE/files" ]; then
             echo "::error::仓库里没有 files/ 目录"; exit 1
           fi
@@ -84,21 +88,21 @@ jobs:
           echo "=== files/ 落位与权限（脚本/CGI 必须是 0755，否则刷进固件也跑不起来）==="
           find "$GITHUB_WORKSPACE/libwrt/files" -type f -printf '%M %10s %p\n' | sort -k3
           bad=0
-          for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
-                   files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
-                   files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
-                   files/usr/bin/tailscale-autoapprove.sh files/etc/init.d/tailscale; do
+          for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+                   files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
+                   files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
+                   files/usr/bin/tailscale-autoapprove.sh files/www/cgi-bin/flashnow; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
           [ "$bad" -eq 0 ] || exit 1
-          for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
-                   files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
-                   files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
-                   files/usr/bin/tailscale-autoapprove.sh files/etc/init.d/tailscale; do
+          for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+                   files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
+                   files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
+                   files/usr/bin/tailscale-autoapprove.sh files/www/cgi-bin/flashnow; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
           done
 
-      - name: 追加 Vantage + Passwall 源，更新并安装 feeds
+      - name: 追加 Vantage 主题源，更新并安装 feeds
         working-directory: libwrt
         run: |
           # Vantage 不在 LibWrt 的 feeds 里，但它支持当外部 feed 编译：
@@ -106,65 +110,27 @@ jobs:
           # 主题包自带 root/etc/uci-defaults/30_luci-theme-vantage，首次启动会注册
           # luci.themes.Vantage 并在"新注册"时把 luci.main.mediaurlbase 设为 /luci-static/vantage，
           # 所以不需要我们再写一个设置默认主题的脚本（也不会覆盖管理员后来手动改的主题）。
+          #
+          # 2026-12-01 起不再追加 passwall_luci / passwall_packages 两个源：
+          # 用户在设备上把 Passwall 与 SmartDNS 整块卸载了，固件同步不编任何代理前端。
+          # 以后要装回来，设备上 apk add 即可（现网 apk 源有 26.11.23），核心照旧进「组件更新」。
           if ! grep -q 'luci-theme-vantage' feeds.conf.default; then
             echo 'src-git vantage https://github.com/anothadev/luci-theme-vantage.git;main' >> feeds.conf.default
-          fi
-          # Passwall（v1）自 2026 起迁到 Openwrt-Passwall 组织；旧地址 xiaorouji/openwrt-passwall
-          # 已 404。两个源分工：luci 侧是插件本体（Lua，架构无关），packages 侧提供
-          # xray-core / sing-box / chinadns-ng / microsocks / tcping 等二进制。
-          # 版本策略：每次编译都取上游最新（feeds 拉 main，下一个 step 再核对最新 tag，
-          # main 落后就切 tag），不做任何钉版本。
-          # 注意：passwall_packages 里的 smartdns / xray-core / sing-box 与官方 packages feed
-          # 同名，feeds 后装的会覆盖先装的，这是已知现象，不影响编译。
-          if ! grep -q 'passwall_packages' feeds.conf.default; then
-            echo 'src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main' >> feeds.conf.default
-            echo 'src-git passwall_packages https://github.com/xiaorouji/openwrt-passwall-packages.git;main' >> feeds.conf.default
           fi
           echo "=== 本次生效的 feeds ==="
           grep -E '^src-git' feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          echo "=== Vantage / Passwall 包定义落位检查 ==="
-          for p in luci-theme-vantage luci-app-vantage luci-app-passwall \
-                   xray-core sing-box chinadns-ng microsocks tcping ipt2socks; do
+          echo "=== Vantage / 代理基础依赖落位检查 ==="
+          for p in luci-theme-vantage luci-app-vantage luci-app-tailscale-community tailscale; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "::error::$p 未安装到 package/feeds，编不进固件"; exit 1; fi
           done
-
-      - name: 钉住 Passwall 最新版本（main 落后就切到最新 release tag）
-        working-directory: libwrt
-        run: |
-          # 用户要求：Passwall 始终是最新版。feeds 拉的是上游 main，正常情况就是最新；
-          # 但上游偶尔"先打 tag、main 的 PKG_VERSION 还没跟上"，那就切到最新 tag 编。
-          # 两个版本号取大者，最后把结果写进 GITHUB_ENV，产物阶段和摘要都用它。
-          set -e
-          PW=feeds/passwall_luci/luci-app-passwall
-          MF=$PW/Makefile
-          [ -f "$MF" ] || { echo "::error::没找到 $MF，feeds 结构变了"; exit 1; }
-          MAIN_VER=$(sed -n 's/^PKG_VERSION:=//p' "$MF" | head -1 | tr -d ' ')
-          echo "feeds 当前 main 版本：$MAIN_VER"
-          TAG=$(git ls-remote --tags --refs https://github.com/Openwrt-Passwall/openwrt-passwall.git \
-                | awk -F'refs/tags/' '{print $2}' | grep -E '^[0-9]+\.' | sort -V | tail -1)
-          echo "上游最新发布 tag：$TAG"
-          TAG_VER=${TAG%-*}
-          if [ -n "$TAG_VER" ] && [ "$TAG_VER" != "$MAIN_VER" ] \
-             && [ "$(printf '%s\n%s\n' "$MAIN_VER" "$TAG_VER" | sort -V | tail -1)" = "$TAG_VER" ]; then
-            echo "-> main 落后于 tag，切到 $TAG"
-            git -C "$PW" fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
-              || git -C "$PW" fetch origin "refs/tags/$TAG:refs/tags/$TAG"
-            git -C "$PW" checkout -q "tags/$TAG"
-          else
-            echo "-> main 已是最新，保持 main"
-          fi
-          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MF" | head -1 | tr -d ' ')
-          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MF" | head -1 | tr -d ' ')
-          echo "PASSWALL_VER=${VER}-${REL}" >> "$GITHUB_ENV"
-          echo "=== 本次要编的 Passwall：${VER}-${REL} ==="
-          grep -E '^LUCI_DEPENDS' -A3 "$MF" || true
-          # 现网（2026-12-01）是 26.11.23；编出更旧的版本只警告，不拦构建
-          if [ "$VER" != "26.11.23" ] && [ "$(printf '%s\n%s\n' "$VER" "26.11.23" | sort -V | tail -1)" = "26.11.23" ]; then
-            echo "::warning::编出来的 Passwall $VER 比现网 26.11.23 旧，检查上游 main 是否倒退"
-          fi
+          # passwall 相关只做"不存在"取证，不再要求存在
+          for p in luci-app-passwall smartdns luci-app-smartdns; do
+            hit=$(find package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
+            if [ -n "$hit" ]; then echo "WARN $p 仍在源码树里（未被选中就无妨：$hit）"; else echo "OK   $p 不在源码树"; fi
+          done
 
       - name: 克隆并放入 AdGuard Home 管理中心（luci-app-adguardhome-lite）
         working-directory: libwrt
@@ -186,30 +152,27 @@ jobs:
           echo "=== 关键脚本落位 ==="
           ls package/luci-app-adguardhome-lite/root/etc/init.d/ package/luci-app-adguardhome-lite/root/usr/share/adguardhome-lite/ | head -20
 
-      - name: 核对固件必编包与后续可安装代理包（Passwall 已改为编进固件）
+      - name: 核对固件必编包（AGH lite / Vantage / Tailscale）
         working-directory: libwrt
         run: |
           echo "=== 固件必编包（缺一个就终止）==="
           miss=0
-          for p in smartdns luci-theme-vantage luci-app-vantage \
-                   luci-app-adguardhome-lite luci-app-smartdns luci-app-passwall; do
+          for p in luci-theme-vantage luci-app-vantage luci-app-adguardhome-lite \
+                   tailscale luci-app-tailscale-community luci-i18n-tailscale-community-zh-cn; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "MISS $p"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::缺少上述包定义，请检查 feeds 分支后重试"; exit 1; }
-          echo "=== Passwall 依赖清单（从 Makefile 实读，确认依赖都在源码树里）==="
-          PW=$(find feeds package -maxdepth 6 -type d -name luci-app-passwall -print -quit 2>/dev/null)
-          grep -E '^(PKG_VERSION|LUCI_DEPENDS)' -A2 "$PW/Makefile" 2>/dev/null || true
+          echo "=== 设备现状对照（2026-12-01 21:30 实测，仅提示不拦）==="
+          echo "  现网已装：tailscale 1.104.1 / luci-app-tailscale-community / lite 1.3.13-r2 /"
+          echo "            luci-app-cpufreq / luci-app-wol / tcpdump / etherwake / dnsmasq-full"
+          echo "  现网已卸：luci-app-passwall / luci-i18n-passwall / smartdns / luci-app-smartdns /"
+          echo "            chinadns-ng / dns2socks / ipt2socks / microsocks / geoview / tcping"
+          echo "  内核：6.12.118（本次基线随分支走，可能略有差异，不影响已有配置）"
           echo "=== 后续 apk 可装包（只需源里有，不写进 .config）==="
-          for p in sing-box luci-app-homeproxy luci-app-openclash luci-compat \
-                   ruby-yaml unzip; do
+          for p in sing-box luci-app-homeproxy luci-app-openclash luci-compat unzip; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
-            if [ -n "$hit" ]; then
-              echo "OK   $p -> $hit"
-              grep -E '^(PKG_VERSION|LUCI_DEPENDS|DEPENDS)' "$hit/Makefile" 2>/dev/null | head -4 || true
-            else
-              echo "NOTE $p 不在 feeds 源码树（包名可能由 luci.mk 生成；现网 apk 源已实测可装）"
-            fi
+            if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "NOTE $p 不在源码树（现网 apk 源已实测可装）"; fi
           done
           echo "=== sing-box 构建标签（Hysteria2 需要 with_quic）==="
           SB=$(find feeds package -maxdepth 6 -type d -name sing-box -print -quit 2>/dev/null)
@@ -227,7 +190,7 @@ jobs:
           echo "=== 已选中的设备符号（必须只有 AX3600 stock）==="
           grep -E '^CONFIG_TARGET.*DEVICE.*=y|^CONFIG_TARGET_PROFILE' .config || true
           echo "=== 关键包复核 ==="
-          grep -E 'CONFIG_PACKAGE_(adguardhome|smartdns|luci-theme-vantage|luci-app-(adguardhome-lite|adguardhome|smartdns|vantage))=' .config || true
+          grep -E 'CONFIG_PACKAGE_(adguardhome|smartdns|luci-app-(adguardhome-lite|adguardhome|smartdns|passwall)|tailscale)=' .config || true
           echo "=== 断言 1：目标设备确实是 xiaomi_ax3600-stock ==="
           if ! grep -Eq '^CONFIG_TARGET_qualcommax_ipq807x_DEVICE_xiaomi_ax3600[-_]stock=y' .config; then
             echo "::error::目标设备符号未生效，会编成别的机型（第一次就栽在这里），立即终止"
@@ -236,17 +199,20 @@ jobs:
           fi
           echo "=== 断言 2：必编包确实进了 .config ==="
           miss=0
-          for s in CONFIG_PACKAGE_luci-app-adguardhome-lite=y CONFIG_PACKAGE_smartdns=y \
-                   CONFIG_PACKAGE_luci-theme-vantage=y CONFIG_PACKAGE_luci-app-passwall=y \
+          for s in CONFIG_PACKAGE_luci-app-adguardhome-lite=y CONFIG_PACKAGE_dnsmasq-full=y \
+                   CONFIG_PACKAGE_luci-theme-vantage=y CONFIG_PACKAGE_luci-app-vantage=y \
                    CONFIG_PACKAGE_luci-app-wol=y CONFIG_PACKAGE_luci-app-cpufreq=y \
-                   CONFIG_PACKAGE_etherwake=y CONFIG_PACKAGE_tcpdump=y \
-                   CONFIG_PACKAGE_tailscale=y CONFIG_PACKAGE_luci-app-tailscale-community=y; do
+                   CONFIG_PACKAGE_etherwake=y CONFIG_PACKAGE_tcpdump=y CONFIG_PACKAGE_wget-ssl=y \
+                   CONFIG_PACKAGE_luci-compat=y CONFIG_PACKAGE_luci-lib-jsonc=y \
+                   CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y \
+                   CONFIG_PACKAGE_tailscale=y CONFIG_PACKAGE_luci-app-tailscale-community=y \
+                   CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
           echo "=== 断言 2b：旧的 AGH 前端和 adguardhome 本体包不得被选中 ==="
-          # 旧的 luci-app-adguardhome 与 lite 的 CONFLICTS 冲突；adguardhome 包会带一份 0.107.79
-          # 二进制和 /etc/init.d/adguardhome，跟 lite 抢 :53、抢启动顺序。两者都必须为 n。
+          # 旧的 luci-app-adguardhome 与 lite 的 CONFLICTS 冲突；adguardhome 包会带一份二进制和
+          # /etc/init.d/adguardhome，跟 lite 抢 :53、抢启动顺序。两者都必须为 n。
           for s in CONFIG_PACKAGE_luci-app-adguardhome=y CONFIG_PACKAGE_adguardhome=y; do
             if grep -qx "$s" .config; then
               echo "::error::$s 被选中了：会与 luci-app-adguardhome-lite 冲突（抢 :53 / 双 init），立即终止"
@@ -255,44 +221,34 @@ jobs:
               echo "OK   $s 未选中"
             fi
           done
-          echo "=== 断言 3：Passwall 只编本体，三个大核心不在固件里（用户自己「组件更新」）==="
-          echo "--- .config 里与 passwall / 核心相关的行（诊断用）---"
-          grep -E 'CONFIG_PACKAGE_(luci-app-passwall|geoview|xray-core|sing-box|hysteria)' .config || echo "(无)"
-          echo "--- 透明代理后端（nftables.sh 是否落位由打包决定，这里只看是否被显式选中）---"
-          grep -E 'CONFIG_PACKAGE_luci-app-passwall_(Nftables|Iptables)_Transparent_Proxy' .config \
-            || echo "(未显式出现；现网镜像 /usr/share/passwall/nftables.sh 已实测存在，不影响功能)"
-          for s in CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray \
-                   CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox \
-                   CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria; do
-            if grep -qx "$s=y" .config; then echo "::error::$s 被打开了，会给镜像凭空加核心体积"; exit 1; else echo "OK   $s 未打开"; fi
-          done
-          # 只硬盯三个大件：xray 29.7MB、sing-box 41.8MB、hysteria 22.2MB。
-          # geoview 不列入硬失败：passwall 的 config 段写的是 `default y if aarch64||arm...`，
-          # 显式 not set 也压不住（现网镜像同样带一份 7.2MB 的 /usr/bin/geoview）。
-          CORE=$(grep -E '^CONFIG_PACKAGE_(xray-core|sing-box|hysteria)=y' .config || true)
+          echo "=== 断言 2c：代理前端与 SmartDNS 必须整块不在（2026-12-01 用户已卸载）==="
+          PWY=$(grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-app-passwall_[A-Za-z_]+|luci-app-smartdns|smartdns)=' .config | grep '=y' || true)
+          if [ -n "$PWY" ]; then
+            echo "::error::这些被选中了，与现网（已卸载 Passwall/SmartDNS）不一致：$PWY"
+            exit 1
+          else
+            echo "OK   passwall / smartdns 全部未选中"
+          fi
+          echo "=== 断言 3：协议核心一个都不许进（体积 + 与现网不符）==="
+          CORE=$(grep -E '^CONFIG_PACKAGE_(xray-core|sing-box|hysteria|geoview|mihomo)=' .config | grep '=y' || true)
           if [ -n "$CORE" ]; then
-            echo "::error::大核心仍被选中（可能来自 target 默认包集）：$CORE"; exit 1
+            echo "::error::大核心被选中（可能来自 target 默认包集）：$CORE"; exit 1
           else
-            echo "OK   镜像不含 xray-core / sing-box / hysteria"
+            echo "OK   镜像不含 xray-core / sing-box / hysteria / geoview / mihomo"
           fi
-          if grep -qx 'CONFIG_PACKAGE_geoview=y' .config; then
-            echo "NOTE geoview=y —— passwall 在 aarch64 上的默认项（7.2MB，现网同款），不拦"
-          fi
-          echo "=== 断言 4：不应再出现第二套代理前端（Passwall 已定稿，其余不编）==="
-          # luci-app-passwall / xray-core / sing-box / luci-compat / unzip 已由我们的
-          # 「Passwall」段主动选中，这里只盯"别的代理前端"和 ruby（会白吃体积）。
-          PROXY=$(grep -E '^CONFIG_PACKAGE_(luci-app-(openclash|homeproxy|nikki)|mihomo|ruby|ruby-yaml|dnsmasq_full_nftset)=y' .config || true)
+          echo "=== 断言 4：不应出现任何代理前端（Passwall/OpenClash/HomeProxy/Nikki）==="
+          PROXY=$(grep -E '^CONFIG_PACKAGE_(luci-app-(openclash|homeproxy|nikki|passwall)|ruby|ruby-yaml|dnsmasq_full_nftset)=y' .config || true)
           if [ -n "$PROXY" ]; then
-            echo "::warning::以下代理相关包被选中，请确认是否 target 默认带入：$PROXY"
+            echo "::error::以下代理前端被选中，与现网不一致：$PROXY"; exit 1
           else
-            echo "OK   固件不含 openclash / homeproxy / nikki / mihomo / ruby"
+            echo "OK   固件不含任何代理前端（openclash / homeproxy / nikki / passwall / ruby）"
           fi
           echo "=== 后续 apk 安装所需的 kmod 是否都已编入（这些无法在线安装）==="
           kmiss=0
           for p in kmod-tun kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy kmod-nft-socket; do
             if grep -qx "CONFIG_PACKAGE_$p=y" .config; then echo "OK   $p"; else echo "MISS $p"; kmiss=1; fi
           done
-          [ "$kmiss" -eq 0 ] || echo "::warning::上述 kmod 缺失会让刷机后 apk add sing-box / luci-app-homeproxy 失败或功能不全"
+          [ "$kmiss" -eq 0 ] || echo "::warning::上述 kmod 缺失会让以后 apk add sing-box / luci-app-homeproxy 失败或功能不全"
           echo "=== WireGuard 复核（应为空）==="
           WG=$(grep -E '^CONFIG_PACKAGE_(wireguard-tools|kmod-wireguard|luci-proto-wireguard)=y' .config || true)
           if [ -n "$WG" ]; then
@@ -356,16 +312,8 @@ jobs:
       # 5G 的 disassoc_low_ack 按 OpenWrt 默认（=1）交给驱动判断，不再用 uci-defaults 改。
       # 2026-11-19 用户决定：低 ACK 踢人保持默认行为，固件里不预置任何 wireless 覆盖。
 
-      # AdGuardHome 内核：2026-11-23 起【不再预置】。
-      # 用户已改用 luci-app-adguardhome-lite 自带的「内核安装/更新」（它的 update_core.sh
-      # 从 static.adguard.com/adguardhome/release 直取，GitHub 只用作回退，走 gh-proxy），
-      # 内核落在 /usr/bin/AdGuardHome/AdGuardHome（目录式布局）——和之前在
-      # files/usr/bin/AdGuardHome 放同名「文件」正好打架：镜像里是文件，插件要的是目录，
-      # mkdir 会静默失败、插件报「未找到可执行内核」。
-      # 所以镜像里只带插件本体，内核完全交给插件在设备上装，靠 /etc/sysupgrade.conf 的
-      # /usr/bin/AdGuardHome 一条保留（文件/目录两种形态都能保住），刷机不会丢内核。
-      # 代价：恢复出厂 / 刷机带 -n 时首启没有内核，进插件页点一次「安装内核」即可。
-      # 顺带省掉镜像里 30MB，固件回到 ~27MB 量级。
+      # AdGuardHome 内核：2026-11-23 起【不再预置】二进制，镜像只带 lite 插件本体，
+      # 内核由 /etc/aghcore_install.sh（已编进 files/）在开机时补装（跟随 beta 通道）。
 
       - name: 预下载源码包
         working-directory: libwrt
@@ -436,14 +384,14 @@ jobs:
           echo "=== 所有镜像文件 ==="
           find "$B" -maxdepth 1 -type f \( -name '*.bin' -o -name '*.ubi' -o -name '*.manifest' \) \
             -printf '%f (%s bytes)\n' | sort
-          echo "=== manifest 复核：关键 kmod / WireGuard / 是否混入代理应用 ==="
-          grep -iE 'kmod-(tun|inet-diag|netlink-diag|nft-tproxy|nft-socket)|wireguard|openclash|homeproxy|sing-box|ruby' "$B"/*.manifest \
+          echo "=== manifest 复核：关键 kmod / 是否混入代理应用 ==="
+          grep -iE 'kmod-(tun|inet-diag|netlink-diag|nft-tproxy|nft-socket)|openclash|homeproxy|passwall|smartdns|sing-box|ruby' "$B"/*.manifest \
             || echo '(manifest 无匹配，请回看上方 MISS 报告)'
-          echo "=== 固件里应只有 Passwall 本体，无第二套代理前端、无协议核心大件 ==="
-          if grep -iE '^(luci-app-(openclash|homeproxy|nikki)|mihomo|ruby|ruby-yaml|xray-core|sing-box|hysteria|geoview) ' "$B"/*.manifest; then
-            echo "::warning::固件里出现了第二套代理前端或协议核心，请检查 target 默认包集"
+          echo "=== 固件里不应有任何代理前端 / SmartDNS（2026-12-01 用户已整块卸载）==="
+          if grep -E '^(luci-app-(passwall|openclash|homeproxy|nikki)|luci-i18n-passwall[^ ]*|smartdns|luci-app-smartdns|luci-i18n-smartdns[^ ]*|xray-core|sing-box|hysteria|geoview|mihomo) ' "$B"/*.manifest; then
+            echo "::error::固件里出现代理前端/核心/SmartDNS，与现网不一致，检查 target 默认包集与 config.seed"; exit 1
           else
-            echo "OK   只有 luci-app-passwall + 它的轻量依赖，核心留给「组件更新」"
+            echo "OK   无 Passwall / OpenClash / HomeProxy / SmartDNS / 协议核心"
           fi
           echo "=== AdGuard Home 相关包复核（2026-11-22 起由 lite 插件独家接管）==="
           if grep -qE '^luci-app-adguardhome-lite ' "$B"/*.manifest; then
@@ -456,23 +404,26 @@ jobs:
           else
             echo "OK   旧 luci-app-adguardhome 与 adguardhome 都不在镜像里（只有 lite 插件本体，内核由插件装）"
           fi
-          echo "=== Tailscale 复核（2026-12-01 起编进固件，设备上本来就有）==="
+          echo "=== Tailscale 复核（2026-12-01 起编进固件）==="
           if grep -qE '^tailscale ' "$B"/*.manifest; then
             echo "OK   manifest 里有 tailscale 本体"
           else
-            echo "::warning::manifest 里没有 tailscale：远程回家/子网路由会失效，检查 feeds 与 config.seed"
+            echo "::error::manifest 里没有 tailscale：远程回家/子网路由会失效"; exit 1
           fi
           if grep -qE '^(luci-app-tailscale-community|luci-i18n-tailscale-community-zh-cn) ' "$B"/*.manifest; then
             echo "OK   manifest 里有 tailscale 的 LuCI 前端与中文包"
           else
             echo "::warning::tailscale 的 LuCI 前端没进镜像，只能命令行操作"
           fi
-          echo "=== files/ 覆盖是否真的进了镜像（抽查 init 脚本里的 userspace 参数）==="
+          echo "=== files/ 覆盖核对（tailscale init 必须与设备一致：内核模式，无 --tun）==="
           if grep -q 'userspace-networking' "$GITHUB_WORKSPACE/libwrt/files/etc/init.d/tailscale"; then
-            echo "OK   files/etc/init.d/tailscale 带 userspace-networking（与设备现状一致）"
+            echo "::warning::files 里的 tailscale init 还带 userspace-networking，与设备（内核模式）不一致"
           else
-            echo "::warning::仓库里的 tailscale init 没有 userspace-networking，会与设备行为不一致"
+            echo "OK   tailscale init 为内核模式（与设备一致）"
           fi
+          for f in etc/sysctl.d/90-router-tune.conf etc/sysctl.conf etc/rc.local etc/crontabs/root; do
+            [ -f "$GITHUB_WORKSPACE/libwrt/files/$f" ] && echo "OK   files/$f" || { echo "::error::files/$f 缺失"; exit 1; }
+          done
           FW=$(find "$B" -maxdepth 1 -type f \
             -name '*xiaomi_ax3600-stock*squashfs-sysupgrade*.bin' -print -quit)
           if [ -z "$FW" ]; then
@@ -484,31 +435,38 @@ jobs:
           cp "$B"/*.manifest "$GITHUB_WORKSPACE/out/" 2>/dev/null || true
           ls -lh "$GITHUB_WORKSPACE/out/"
           {
-            echo "### AdGuardHome（由 luci-app-adguardhome-lite 独家接管，镜像不带内核）"
-            echo "- 镜像里只有插件本体（luci-app-adguardhome-lite），【没有】AGH 二进制："
-            echo "  官方 adguardhome 包与旧 luci-app-adguardhome 都不编，编译期也不再预置二进制。"
-            echo "- 内核由插件自己装/更新（update_core.sh：static.adguard.com 正式版为主、"
-            echo "  GitHub latest 为回退、可走 gh-proxy），默认落在 /usr/bin/AdGuardHome/AdGuardHome。"
-            echo "- 所以 \`apk info adguardhome\` 会报未安装、镜像里 \`/usr/bin/AdGuardHome\` 不存在，都属预期。"
-            echo "- 刷机（保留配置）不会长期没 DNS：内核不在白名单，但 /etc/aghcore_install.sh"
-            echo "  已编进固件（files/），开机由 rc.local 调它按 uci 的 beta/stable 通道补装内核；"
-            echo "  首次下载失败会自动挂 cron 每 5 分钟重试，成功后自删那行。"
-            echo "- 服务由 lite 的 init 管理：/etc/init.d/adguardhome_lite（START=95），"
-            echo "  配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
-            echo "- 插件面板：LuCI 菜单「服务 → AdGuard Home 管理中心」，不需要再直接访问 :3000。"
-            echo "- 内核版本以插件页面显示（或 \`/usr/bin/AdGuardHome/AdGuardHome --version\`）为准。"
+            echo "### 这一版对应设备上的什么状态（2026-12-01 21:30 实测）"
+            echo "- 固件基线：LibWrt 25.12-SNAPSHOT（现网跑 r0-54a6920，内核 6.12.118）"
+            echo "- 代理：设备上已 apk del 掉 Passwall 全家 + SmartDNS，本镜像同步【不编任何代理前端】"
+            echo "- DNS：AGH 占 :53，上游是阿里 DoH + 腾讯 DoH，/lan/ 走 dnsmasq :1745（localuse=1）"
+            echo "- 网络：单臂旁路由，lan 192.168.1.121/24 网关 192.168.1.1，"
+            echo "  firewall 只有 lan zone + tailscale zone（无 wan zone、无 masq）"
+            echo "- 远程：Tailscale 内核模式，节点 ax3600-gw（100.113.93.12），宣告 192.168.1.0/24"
             echo ""
-            echo "### 代理（只编 Passwall 本体，核心自己更新）"
-            echo "- 本镜像内置：luci-app-passwall ${PASSWALL_VER} + luci-i18n-passwall-zh-cn，"
-            echo "  及其硬依赖 chinadns-ng / dns2socks / microsocks / tcping / ipt2socks / dnsmasq-full。"
-            echo "- 协议核心（xray / sing-box / hysteria / geoview）【不编】：体积太大，"
-            echo "  刷完进 Passwall「组件更新」→ 检查更新，自己装/更新到 /usr/bin。"
-            echo "- 透明代理按 nftables(fw4) 编译，Iptables 侧未编。"
-            echo "- Geo 数据没编：进「规则管理」点一次更新即可。"
-            echo "- 现有 51 个节点配置在 /etc/config/passwall，sysupgrade 会保留；"
-            echo "  但核心目录若被覆盖，刷完要先点一次「组件更新」才有可用核心。"
-            echo "- 这是 DNS 旁路由：勿开 TUN / 全局透明代理 / 内置 DNS 抢 :53，"
-            echo "  会打断 AGH :53 → 上游 SmartDNS :15355 / dnsmasq :1745 的链路。"
+            echo "### AdGuardHome（由 luci-app-adguardhome-lite 独家接管，镜像不带内核）"
+            echo "- 镜像里只有插件本体（luci-app-adguardhome-lite），【没有】AGH 二进制。"
+            echo "- 内核由 /etc/aghcore_install.sh（已编进 files/）开机补装，按 uci 的 beta 通道取"
+            echo "  v1.1.0-b.1（现网同款），落在 /usr/bin/AdGuardHome/AdGuardHome；下载失败会自挂"
+            echo "  cron 每 5 分钟重试。插件页面也能随时换内核。"
+            echo "- 配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
+            echo "- 插件面板：LuCI「服务 → AdGuard Home 管理中心」，不需要访问 :3000。"
+            echo ""
+            echo "### 代理（本版不含，和现网一致）"
+            echo "- Passwall / SmartDNS 已于 2026-12-01 在设备上卸载，本镜像不再编它们，"
+            echo "  也不再追加 passwall 的两个 feed，镜像比上一版小约 35MB。"
+            echo "- 想装回来：设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn（现网源有 26.11.23），"
+            echo "  协议核心照旧进「组件更新」自己装。要长期编进固件，把 config.seed 里那段注释恢复即可。"
+            echo "- DNS 链路：客户端 → AGH :53 → (阿里/腾讯 DoH)；内网 /lan/ 走 dnsmasq :1745。"
+            echo "  不要开透明代理/TUN 抢 :53，会打断这条链路。"
+            echo ""
+            echo "### 网络调优（2026-12-01 新增，随固件走）"
+            echo "- /etc/sysctl.conf：BBR（tcp_congestion_control=bbr）、IPv6 RA、关闭 ICMP redirect"
+            echo "- /etc/sysctl.d/90-router-tune.conf：rmem 4MB / wmem 1MB / tcp_fastopen=3 /"
+            echo "  tcp_mtu_probing=1 / slow_start_after_idle=0 / somaxconn=1024"
+            echo "  （/etc/sysctl.d 不在 sysupgrade 备份内，所以必须编进镜像）"
+            echo "- /etc/rc.local：开机补 AGH 内核 + ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off"
+            echo "- /etc/crontabs/root：AGH 看护 10min、AGH 补内核 30min、IPv6 补路由 5min、网关钉 MAC 10min、"
+            echo "  每周日 04:00 配置备份"
             echo ""
             echo "### 1G 内存（本机硬件已改 1G）"
             echo "- 编译侧只锁了 NSS Memory Profile = HIGH（1G 档），已由上面的断言步骤把关。"
@@ -516,36 +474,27 @@ jobs:
             echo "  刷完用 \`head -3 /proc/meminfo\` 复核，MemTotal 应约 927000 kB。"
             echo "- ath11k 固件内存档位没动（仍 512M 档），原因见 config.seed 注释。"
             echo ""
-            echo "### 5G 低 ACK 踢人：保持默认"
-            echo "- 不再内置 uci-defaults 覆盖，disassoc_low_ack 走 OpenWrt 默认值。"
-            echo "- 若以后又出现设备反复断-连（hostapd 报 excessive missing ACKs），手动补："
-            echo "  uci set wireless.default_radio1.disassoc_low_ack=0 && uci commit wireless && wifi reload"
-            echo ""
-            echo "### Tailscale（2026-12-01 起编进固件）"
-            echo "- 内置 tailscale 1.104.1 + luci-app-tailscale-community + 中文包，"
-            echo "  节点 ax3600-gw，userspace-networking 模式（不起内核 tun）。"
-            echo "- 登录状态 /etc/tailscale/tailscaled.state 已加入 /etc/sysupgrade.conf 白名单，"
-            echo "  刷机保留配置后不需要重新认证；带 -n 刷机则需要重新登录。"
-            echo "- 子网路由 192.168.1.0/24 的自动批准写在云端 ACL（autoApprovers），不会随固件变；"
-            echo "  换设备/重登后跑一次 /usr/bin/tailscale-autoapprove.sh all 即可（该脚本已编进固件）。"
-            echo "  API token 在 /root/.ts_api_token，属敏感文件、不在白名单，重装后需自己写一次。"
-            echo "- 为什么 dev 的 /etc/init.d/tailscale 被放进 files/：它带 --tun=userspace-networking，"
-            echo "  包自带的 init 没有这段，不覆盖的话行为会变。"
+            echo "### Tailscale（2026-12-01 起编进固件，内核模式）"
+            echo "- 内置 tailscale 1.104.1 + luci-app-tailscale-community + 中文包。"
+            echo "- 设备现状：switch_kernel.sh 已把 --tun=userspace-networking 删掉，"
+            echo "  现在真有 tailscale0（100.113.93.12/32），子网路由 192.168.1.0/24 由云端 ACL 自动批准。"
+            echo "- 登录状态 /etc/tailscale/tailscaled.state 已在 /etc/sysupgrade.conf 白名单里，"
+            echo "  保留配置刷机不需要重新认证；带 -n 刷机则需要重新登录。"
+            echo "- /usr/bin/tailscale-autoapprove.sh 已编进固件；API token 在 /root/.ts_api_token，"
+            echo "  属敏感文件、不在白名单，重装后自己写一次。"
             echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
-            echo "- /etc/aghcore_install.sh、四个 /usr/bin 看护/IPv6 脚本、/www/cgi-bin/flashnow、"
-            echo "  tailscale 的 config/init 都直接编进镜像，第一次开机就在。"
+            echo "- AGH 补内核脚本、五个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
+            echo "  rc.local、crontabs/root、sysctl.conf、sysctl.d/90-router-tune.conf 全部编进镜像。"
             echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
             echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
-            echo "- 这些脚本在仓库里必须保持可执行（git 里记的是 100755），workflow 有断言拦；"
-            echo "  清单：aghcore_install.sh、agh_watchdog、auto_backup、ipv6_gw_pin、ipv6_rs_trigger、"
-            echo "  tailscale-autoapprove、flashnow、init.d/tailscale。"
+            echo "- 脚本在仓库里必须保持可执行（git 记 100755），workflow 有 +x 与 sh -n 断言。"
             echo ""
             echo "### 刷机后还会保留什么、会丢什么"
-            echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/passwall、/etc/sysupgrade.conf 白名单。"
-            echo "- 丢的是 /usr 侧后装程序与 apk 数据库 —— 所以后装的插件每次刷机都要重装。"
-            echo "- 本镜像已把 passwall / vantage 都编进 squashfs，不再依赖 overlay。"
-            echo "- 仍然【不要加 -n / 不要恢复出厂】：那样连 /etc/config/passwall 也会清空。"
+            echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/AdGuardHome.yaml、/etc/tailscale、白名单。"
+            echo "- 丢的是 /usr 侧后装程序与 apk 数据库 —— 后装插件每次刷机都要重装。"
+            echo "- 本镜像已把 lite / vantage / tailscale / 全部 kmod 编进 squashfs，不再依赖 overlay。"
+            echo "- 仍然【不要加 -n / 不要恢复出厂】：那样 /etc/config 与 AGH 配置/防火墙都会清空。"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # 先上传固件再做后续核对：核对断言失败时不能把已经编好的固件一起吞掉。
@@ -565,7 +514,7 @@ jobs:
           M=$(ls "$B"/*.manifest 2>/dev/null | head -1)
           [ -n "$M" ] || { echo "::error::没有 manifest，无法核对 kmod"; exit 1; }
           echo "使用 manifest: $M"
-          # 基线取自实机 apk list --installed（2026-11-18），只列与能力相关的 kmod：
+          # 基线取自实机 apk list --installed（2026-12-01 复核），只列与能力相关的 kmod：
           # 隧道 / 诊断 / nft 扩展 / QoS / NSS 卸载 / 无线。缺任何一个都会让现网功能退化。
           BASE='kmod-tun
           kmod-inet-diag
@@ -608,7 +557,7 @@ jobs:
             echo "=== 名字相近的候选行（判断是否只是格式差异）==="
             printf '%s\n' "$CLEAN" | grep -E '^(kmod-(nss|ath11k|mac80211|nft|sched|tcp|ifb|tun))' | head -20 || true
             echo "::error::上面 MISS 的 kmod 不在固件里。现网这些是内置的，"
-            echo "::error::缺了会影响 Passwall / SQM / NSS 卸载 / WiFi 卸载，刷了会退化。"
+            echo "::error::缺了会影响 SQM / NSS 卸载 / WiFi 卸载，以及以后重装代理时的 TUN/TPROXY，刷了会退化。"
             exit 1
           fi
           echo "OK   基线 kmod 全部在固件内"

@@ -1,0 +1,5 @@
+0 4 * * 0 /usr/bin/auto_backup.sh >/dev/null 2>&1
+*/10 * * * * /usr/bin/agh_watchdog.sh >/dev/null 2>&1
+*/5 * * * * /usr/bin/ipv6_rs_trigger.sh >/dev/null 2>&1
+*/10 * * * * /usr/bin/ipv6_gw_pin.sh >/dev/null 2>&1
+*/30 * * * * /etc/aghcore_install.sh >/dev/null 2>&1

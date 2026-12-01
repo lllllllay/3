@@ -39,7 +39,6 @@ start_service() {
   # settings.
   procd_append_param command --port "$port"
   procd_append_param command --state "$state_file"
-  procd_append_param command --tun=userspace-networking
 
   procd_set_param respawn
   procd_set_param stdout "$std_out"

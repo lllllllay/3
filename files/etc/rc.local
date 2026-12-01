@@ -1,0 +1,4 @@
+# 开机自启脚本（刷机后自动补装 AdGuard Home 内核）
+[ -x /etc/aghcore_install.sh ] && (/etc/aghcore_install.sh >/dev/null 2>&1 &)
+ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1
+exit 0

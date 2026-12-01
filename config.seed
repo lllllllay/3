@@ -53,6 +53,17 @@
 #     的少数脚本）：AGH 补内核脚本、四个看护/IPv6 脚本、flashnow CGI、tailscale 的 config 与 init。
 #     它们原本靠 /etc/sysupgrade.conf 白名单跨刷机存活，白名单一旦丢/改就全没，
 #     而 /www/cgi-bin/flashnow 已经在这次刷机后消失了（白名单里那条成了空指针）。
+#
+# 2026-12-01 晚修订（用户把代理整块拿掉了）：
+#   - 设备上 apk del 了 Passwall 全家 + SmartDNS（连 chinadns-ng/dns2socks/ipt2socks/
+#     microsocks/geoview/tcping 一起清），/etc/config/passwall 已不存在。
+#     现在链路是「AGH :53 → dnsmasq :1745 + 阿里/腾讯 DoH」，firewall 只剩 lan + tailscale zone。
+#     本文件里 Passwall / SmartDNS 两段已改成注释保留（要编回去取消注释即可）。
+#   - 新增 files/etc/sysctl.d/90-router-tune.conf（收发缓冲/FastOpen/MTU probing，
+#     /etc/sysctl.d 不在备份里，必须随固件走）、files/etc/sysctl.conf（含 BBR + IPv6 RA）、
+#     files/etc/rc.local（AGH 补内核 + br-lan 的 GRO/UDP 优化）、files/etc/crontabs/root。
+#   - Tailscale 从 userspace 模式切回内核模式（switch_kernel.sh 删掉了 --tun 参数，
+#     现在真有 tailscale0，100.113.93.12/32），files/ 里的 init 同步更新。
 
 ##### Target（关键：必须选对机型）#####
 CONFIG_TARGET_qualcommax=y
@@ -141,9 +152,12 @@ CONFIG_NSS_MEM_PROFILE_HIGH=y
 # CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn is not set
 CONFIG_PACKAGE_luci-app-adguardhome-lite=y
 CONFIG_PACKAGE_wget-ssl=y
-CONFIG_PACKAGE_smartdns=y
-CONFIG_PACKAGE_luci-app-smartdns=y
-CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y
+# SmartDNS：2026-12-01 用户已在设备上整包卸载（apk del smartdns luci-app-smartdns），
+# 现在 AGH :53 的上游直接是 https://dns.alidns.com + https://doh.pub（+ /lan/ 走 dnsmasq:1745），
+# 不再经过 :15355 的本地递归。固件同步删掉，省 ~3MB。
+# CONFIG_PACKAGE_smartdns is not set
+# CONFIG_PACKAGE_luci-app-smartdns is not set
+# CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn is not set
 
 ##### 主题：Vantage（2026-11-18 用户定稿：argon 直接删掉，默认主题改 Vantage）#####
 # 来源不是 LibWrt 的 feeds，而是 workflow 里追加的外部源：
@@ -190,58 +204,27 @@ CONFIG_PACKAGE_luci-i18n-vantage-zh-cn=y
 #   （客户端手动指向），不要开 TUN / 透明代理 / 内置 DNS 抢 :53，
 #   否则会破坏 AGH :53 → 上游（SmartDNS :15355 / dnsmasq :1745）这条链路。
 
-##### Passwall（2026-11-18 改判：编进固件）#####
-# 为什么改判：2026-11-18 刷机实测——sysupgrade 只保留 /etc 侧配置
-# （/etc/config/passwall 的 51 个节点、/etc/passwall/rules 都在），
-# /usr 侧的已安装程序和 /lib/apk/db 会被新镜像整体覆盖。
-# 结果就是 LuCI 菜单、init 脚本、xray/sing-box 二进制全没了，apk 里也查不到。
-# 也就是说「后装」在每次刷机后都要重装一遍，不可持续，所以改为编进 squashfs。
-# 配置侧不用迁移：包定义里 conffiles 声明了 /etc/config/passwall、
-# /etc/config/passwall_server、/etc/passwall/，sysupgrade 会原样保留。
+##### Passwall：2026-12-01 整段移除（用户已在设备上卸载）#####
+# 设备现状（2026-12-01 21:30 实测 192.168.1.121）：
+#   apk del 掉了 luci-app-passwall / luci-i18n-passwall / luci-app-smartdns，
+#   连带 chinadns-ng / dns2socks / ipt2socks / microsocks / geoview / tcping 一起清掉；
+#   /etc/config/passwall 已不存在，uci 查不到任何 passwall 段，进程里也没有 xray/sing-box。
+#   现在是纯「DNS 旁路由 + Tailscale 回家」：AGH :53 -> dnsmasq :1745(+阿里/腾讯 DoH)，
+#   没有透明代理，firewall 只剩 lan zone + tailscale zone（无 wan、无 masq）。
+# 因此固件同步【不编任何代理前端】：
+#   - 不再追加 passwall_luci / passwall_packages 两个 feed；
+#   - 不再编 luci-app-passwall 及其 INCLUDE_*（Xray / SingBox / Hysteria / SmartDNS 全关）；
+#   - smartdns / luci-app-smartdns 一并删除（见上面 AdGuardHome 段末尾）。
+# 如果哪天要把代理装回来（两条路，都不用改这里）：
+#   1) 设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn —— 现网 apk 源里有 26.11.23；
+#      协议核心照旧进 LuCI「组件更新」自己装（xray/sing-box/hysteria 不编进镜像的老规矩不变）。
+#   2) 真要编进固件，把下面这段取消注释、workflow 里恢复那两个 feed 即可（历史版本见 git）。
 #
-# 源码迁移说明（2026-11-18 核实）：
-#   xiaorouji/openwrt-passwall 已 404，v1 迁到 Openwrt-Passwall 组织；
-#   xiaorouji/openwrt-passwall-packages 仍在，提供 xray-core / sing-box /
-#   chinadns-ng / microsocks / tcping / ipt2socks 等二进制。
-#   上游 PKG_VERSION:=26.11.11，与现网装过的 26.11.11-r1 完全一致。
-#
-# 子选项（2026-11-19 收敛为「只编本体」：核心全部不编，体积让给别的用途）：
-#   透明代理  Nftables=y  Iptables=n        （本固件 firewall4 + nftables）
-#   协议核心  全部 = n                      （xray / sing-box / hysteria 都不编，
-#                                          光是 xray 29.7MB + sing-box 41.8MB 就吃掉镜像一半。
-#                                          用户自己在 LuCI → Passwall「组件更新」里装/更新，
-#                                          装到 /usr/bin 后由 overlay 承载）
-#             Geoview 例外：passwall 的 config 段是 `default y if aarch64||arm...`，
-#                          显式 not set 也压不住，会固定带一份 7.2MB 的 /usr/bin/geoview
-#                          （现网镜像同款），属于可接受的固定成本。
-#   辅助      SmartDNS=y（镜像本就带同一份 smartdns，是 AGH :53 之后 :15355 的解析链路，
-#                        这个开关只是让插件认得出它，不额外增加体积）
-#             Simple-Obfs=n / Haproxy=n（基础功能用不到）
-#   Geo 数据  V2ray-Geodata=n              （geoip.dat + geosite.dat 20MB 级，
-#                                          刷完在 Passwall「规则管理」点一次更新即可）
-#
-# 依赖侧注意：LUCI_DEPENDS 里有 +dnsmasq-full，必须同步把 dnsmasq 换掉，
-# 否则两者 PROVIDE 同一个 dnsmasq，defconfig 会报冲突。
-CONFIG_PACKAGE_luci-app-passwall=y
-CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
-CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy=y
-# CONFIG_PACKAGE_luci-app-passwall_Iptables_Transparent_Proxy is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox is not set
-CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS=y
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Simple_Obfs is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Haproxy is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_NaiveProxy is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadow_TLS is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ShadowsocksR_Libev_Client is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_ShadowsocksR_Libev_Server is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Geodata is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Plugin is not set
-# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray_Plugin is not set
+# CONFIG_PACKAGE_luci-app-passwall=y
+# CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
+# CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy=y
+# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS=y
+
 CONFIG_PACKAGE_dnsmasq-full=y
 # CONFIG_PACKAGE_dnsmasq is not set
 
@@ -283,9 +266,10 @@ CONFIG_PACKAGE_tcpdump=y
 #   节点名 ax3600-gw，宣告 192.168.1.0/24 子网路由，手机/平板在外网可直接访问家里内网；
 #   子网路由的自动批准写死在云端 ACL（autoApprovers.routes），不再依赖网页手动点「批准」。
 # 两个和固件有关的细节：
-#   1) 设备上的 /etc/init.d/tailscale 被改成 `--tun=userspace-networking`（用户态模式，
-#      不起内核 tun 设备），所以它不依赖 kmod-tun；本仓库把这份改过的 init 放进 files/，
-#      否则每次编译出来的 init 会把这段参数覆盖掉、行为就变了。
+#   1) 设备上的 /etc/init.d/tailscale 已经不挂 --tun 参数（2026-12-01 用 switch_kernel.sh
+#      从 userspace 切回内核模式，现在真有 tailscale0 设备，100.113.93.12/32 在线）。
+#      包自带的 init 与设备版仍有差异（TS_NO_LOGS_NO_SUPPORT / 日志开关），
+#      所以这份 init 依旧放进 files/ 覆盖，避免编译出来行为漂移。
 #   2) 登录状态在 /etc/tailscale/tailscaled.state。它不是 conffile，刷机默认会丢，
 #      已把 /etc/tailscale 加进 /etc/sysupgrade.conf 白名单，刷完不用重新认证。
 #      /etc/config/tailscale 是包自带的 conffile，本来就会保留。
