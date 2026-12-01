@@ -87,14 +87,14 @@ jobs:
           for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
                    files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
                    files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
-                   files/etc/init.d/tailscale; do
+                   files/usr/bin/tailscale-autoapprove.sh files/etc/init.d/tailscale; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
           [ "$bad" -eq 0 ] || exit 1
           for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
                    files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
                    files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
-                   files/etc/init.d/tailscale; do
+                   files/usr/bin/tailscale-autoapprove.sh files/etc/init.d/tailscale; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
           done
 
@@ -110,8 +110,10 @@ jobs:
             echo 'src-git vantage https://github.com/anothadev/luci-theme-vantage.git;main' >> feeds.conf.default
           fi
           # Passwall（v1）自 2026 起迁到 Openwrt-Passwall 组织；旧地址 xiaorouji/openwrt-passwall
-          # 已 404。两个源分工：luci 侧是插件本体（Lua，架构无关，PKG_VERSION 26.11.11），
-          # packages 侧提供 xray-core / sing-box / chinadns-ng / microsocks / tcping 等二进制。
+          # 已 404。两个源分工：luci 侧是插件本体（Lua，架构无关），packages 侧提供
+          # xray-core / sing-box / chinadns-ng / microsocks / tcping 等二进制。
+          # 版本策略：每次编译都取上游最新（feeds 拉 main，下一个 step 再核对最新 tag，
+          # main 落后就切 tag），不做任何钉版本。
           # 注意：passwall_packages 里的 smartdns / xray-core / sing-box 与官方 packages feed
           # 同名，feeds 后装的会覆盖先装的，这是已知现象，不影响编译。
           if ! grep -q 'passwall_packages' feeds.conf.default; then
@@ -128,6 +130,41 @@ jobs:
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "::error::$p 未安装到 package/feeds，编不进固件"; exit 1; fi
           done
+
+      - name: 钉住 Passwall 最新版本（main 落后就切到最新 release tag）
+        working-directory: libwrt
+        run: |
+          # 用户要求：Passwall 始终是最新版。feeds 拉的是上游 main，正常情况就是最新；
+          # 但上游偶尔"先打 tag、main 的 PKG_VERSION 还没跟上"，那就切到最新 tag 编。
+          # 两个版本号取大者，最后把结果写进 GITHUB_ENV，产物阶段和摘要都用它。
+          set -e
+          PW=feeds/passwall_luci/luci-app-passwall
+          MF=$PW/Makefile
+          [ -f "$MF" ] || { echo "::error::没找到 $MF，feeds 结构变了"; exit 1; }
+          MAIN_VER=$(sed -n 's/^PKG_VERSION:=//p' "$MF" | head -1 | tr -d ' ')
+          echo "feeds 当前 main 版本：$MAIN_VER"
+          TAG=$(git ls-remote --tags --refs https://github.com/Openwrt-Passwall/openwrt-passwall.git \
+                | awk -F'refs/tags/' '{print $2}' | grep -E '^[0-9]+\.' | sort -V | tail -1)
+          echo "上游最新发布 tag：$TAG"
+          TAG_VER=${TAG%-*}
+          if [ -n "$TAG_VER" ] && [ "$TAG_VER" != "$MAIN_VER" ] \
+             && [ "$(printf '%s\n%s\n' "$MAIN_VER" "$TAG_VER" | sort -V | tail -1)" = "$TAG_VER" ]; then
+            echo "-> main 落后于 tag，切到 $TAG"
+            git -C "$PW" fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null \
+              || git -C "$PW" fetch origin "refs/tags/$TAG:refs/tags/$TAG"
+            git -C "$PW" checkout -q "tags/$TAG"
+          else
+            echo "-> main 已是最新，保持 main"
+          fi
+          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MF" | head -1 | tr -d ' ')
+          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MF" | head -1 | tr -d ' ')
+          echo "PASSWALL_VER=${VER}-${REL}" >> "$GITHUB_ENV"
+          echo "=== 本次要编的 Passwall：${VER}-${REL} ==="
+          grep -E '^LUCI_DEPENDS' -A3 "$MF" || true
+          # 现网（2026-12-01）是 26.11.23；编出更旧的版本只警告，不拦构建
+          if [ "$VER" != "26.11.23" ] && [ "$(printf '%s\n%s\n' "$VER" "26.11.23" | sort -V | tail -1)" = "26.11.23" ]; then
+            echo "::warning::编出来的 Passwall $VER 比现网 26.11.23 旧，检查上游 main 是否倒退"
+          fi
 
       - name: 克隆并放入 AdGuard Home 管理中心（luci-app-adguardhome-lite）
         working-directory: libwrt
@@ -453,15 +490,16 @@ jobs:
             echo "- 内核由插件自己装/更新（update_core.sh：static.adguard.com 正式版为主、"
             echo "  GitHub latest 为回退、可走 gh-proxy），默认落在 /usr/bin/AdGuardHome/AdGuardHome。"
             echo "- 所以 \`apk info adguardhome\` 会报未安装、镜像里 \`/usr/bin/AdGuardHome\` 不存在，都属预期。"
-            echo "- 刷机（保留配置）不会丢内核：/usr/bin/AdGuardHome 在 /etc/sysupgrade.conf 白名单里；"
-            echo "  只有恢复出厂 / 带 -n 刷机时才需要在插件页点一次「安装内核」。"
+            echo "- 刷机（保留配置）不会长期没 DNS：内核不在白名单，但 /etc/aghcore_install.sh"
+            echo "  已编进固件（files/），开机由 rc.local 调它按 uci 的 beta/stable 通道补装内核；"
+            echo "  首次下载失败会自动挂 cron 每 5 分钟重试，成功后自删那行。"
             echo "- 服务由 lite 的 init 管理：/etc/init.d/adguardhome_lite（START=95），"
-            echo "  配置在 /etc/config/adguardhome_lite + /etc/adguardhome/adguardhome.yaml（都在 /etc，刷机保留）。"
+            echo "  配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
             echo "- 插件面板：LuCI 菜单「服务 → AdGuard Home 管理中心」，不需要再直接访问 :3000。"
             echo "- 内核版本以插件页面显示（或 \`/usr/bin/AdGuardHome/AdGuardHome --version\`）为准。"
             echo ""
             echo "### 代理（只编 Passwall 本体，核心自己更新）"
-            echo "- 本镜像内置：luci-app-passwall 26.11.11 + luci-i18n-passwall-zh-cn，"
+            echo "- 本镜像内置：luci-app-passwall ${PASSWALL_VER} + luci-i18n-passwall-zh-cn，"
             echo "  及其硬依赖 chinadns-ng / dns2socks / microsocks / tcping / ipt2socks / dnsmasq-full。"
             echo "- 协议核心（xray / sing-box / hysteria / geoview）【不编】：体积太大，"
             echo "  刷完进 Passwall「组件更新」→ 检查更新，自己装/更新到 /usr/bin。"
@@ -488,8 +526,9 @@ jobs:
             echo "  节点 ax3600-gw，userspace-networking 模式（不起内核 tun）。"
             echo "- 登录状态 /etc/tailscale/tailscaled.state 已加入 /etc/sysupgrade.conf 白名单，"
             echo "  刷机保留配置后不需要重新认证；带 -n 刷机则需要重新登录。"
-            echo "- 子网路由 192.168.1.0/24 的自动批准写在云端 ACL（autoApprovers），"
-            echo "  不会随固件变；换设备/重登后跑一次 /usr/bin/tailscale-autoapprove.sh all 即可。"
+            echo "- 子网路由 192.168.1.0/24 的自动批准写在云端 ACL（autoApprovers），不会随固件变；"
+            echo "  换设备/重登后跑一次 /usr/bin/tailscale-autoapprove.sh all 即可（该脚本已编进固件）。"
+            echo "  API token 在 /root/.ts_api_token，属敏感文件、不在白名单，重装后需自己写一次。"
             echo "- 为什么 dev 的 /etc/init.d/tailscale 被放进 files/：它带 --tun=userspace-networking，"
             echo "  包自带的 init 没有这段，不覆盖的话行为会变。"
             echo ""
@@ -498,7 +537,9 @@ jobs:
             echo "  tailscale 的 config/init 都直接编进镜像，第一次开机就在。"
             echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
             echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
-            echo "- 这七个文件在仓库里必须保持可执行（git 里记的是 100755），workflow 有断言拦。"
+            echo "- 这些脚本在仓库里必须保持可执行（git 里记的是 100755），workflow 有断言拦；"
+            echo "  清单：aghcore_install.sh、agh_watchdog、auto_backup、ipv6_gw_pin、ipv6_rs_trigger、"
+            echo "  tailscale-autoapprove、flashnow、init.d/tailscale。"
             echo ""
             echo "### 刷机后还会保留什么、会丢什么"
             echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/passwall、/etc/sysupgrade.conf 白名单。"
