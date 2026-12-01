@@ -1,0 +1,12 @@
+# 这个仓库里最要命的是换行符：files/ 下的脚本和 CGI 会被原样拷进固件，
+# 一旦带 CRLF，刷进去就是 "#!/bin/sh^M: not found"，脚本全废。
+# 所以显式钉死：仓库内一律 LF，Windows 上检出也不转换。
+* text=auto eol=lf
+files/** text eol=lf
+*.sh text eol=lf
+
+# 固件产物、日志之类不要当文本处理
+*.bin binary
+*.ubi binary
+*.gz binary
+*.log binary

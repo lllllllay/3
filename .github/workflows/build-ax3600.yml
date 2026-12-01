@@ -66,6 +66,38 @@ jobs:
           KV=$(sed -n 's/^LINUX_VERSION-6\.12 = //p' target/linux/generic/kernel-6.12)
           echo "本次基线: ${{ inputs.branch }} / 内核 6.12${KV}" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 应用固件侧文件覆盖（files/）
+        run: |
+          # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（在装完所有包之后），
+          # 所以这里放的都是"设备上手工改过、且必须跟固件一致"的文件：
+          #   etc/aghcore_install.sh        AGH 内核补装（支持 beta 通道）
+          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger}.sh
+          #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时（缺了就只能靠 LuCI 硬刷）
+          #   etc/config/tailscale + etc/init.d/tailscale  tailscale 的 userspace-networking 配置
+          # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
+          # 白名单一丢就全没（11-28 那次刷机后 /www/cgi-bin/flashnow 就是这么消失的）。
+          if [ ! -d "$GITHUB_WORKSPACE/files" ]; then
+            echo "::error::仓库里没有 files/ 目录"; exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/libwrt/files"
+          cp -a "$GITHUB_WORKSPACE/files/." "$GITHUB_WORKSPACE/libwrt/files/"
+          echo "=== files/ 落位与权限（脚本/CGI 必须是 0755，否则刷进固件也跑不起来）==="
+          find "$GITHUB_WORKSPACE/libwrt/files" -type f -printf '%M %10s %p\n' | sort -k3
+          bad=0
+          for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
+                   files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
+                   files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
+                   files/etc/init.d/tailscale; do
+            if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
+          done
+          [ "$bad" -eq 0 ] || exit 1
+          for f in files/etc/aghcore_install.sh files/usr/bin/agh_watchdog.sh \
+                   files/usr/bin/auto_backup.sh files/usr/bin/ipv6_gw_pin.sh \
+                   files/usr/bin/ipv6_rs_trigger.sh files/www/cgi-bin/flashnow \
+                   files/etc/init.d/tailscale; do
+            sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
+          done
+
       - name: 追加 Vantage + Passwall 源，更新并安装 feeds
         working-directory: libwrt
         run: |
@@ -170,7 +202,8 @@ jobs:
           for s in CONFIG_PACKAGE_luci-app-adguardhome-lite=y CONFIG_PACKAGE_smartdns=y \
                    CONFIG_PACKAGE_luci-theme-vantage=y CONFIG_PACKAGE_luci-app-passwall=y \
                    CONFIG_PACKAGE_luci-app-wol=y CONFIG_PACKAGE_luci-app-cpufreq=y \
-                   CONFIG_PACKAGE_etherwake=y CONFIG_PACKAGE_tcpdump=y; do
+                   CONFIG_PACKAGE_etherwake=y CONFIG_PACKAGE_tcpdump=y \
+                   CONFIG_PACKAGE_tailscale=y CONFIG_PACKAGE_luci-app-tailscale-community=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
@@ -386,6 +419,23 @@ jobs:
           else
             echo "OK   旧 luci-app-adguardhome 与 adguardhome 都不在镜像里（只有 lite 插件本体，内核由插件装）"
           fi
+          echo "=== Tailscale 复核（2026-12-01 起编进固件，设备上本来就有）==="
+          if grep -qE '^tailscale ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 tailscale 本体"
+          else
+            echo "::warning::manifest 里没有 tailscale：远程回家/子网路由会失效，检查 feeds 与 config.seed"
+          fi
+          if grep -qE '^(luci-app-tailscale-community|luci-i18n-tailscale-community-zh-cn) ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 tailscale 的 LuCI 前端与中文包"
+          else
+            echo "::warning::tailscale 的 LuCI 前端没进镜像，只能命令行操作"
+          fi
+          echo "=== files/ 覆盖是否真的进了镜像（抽查 init 脚本里的 userspace 参数）==="
+          if grep -q 'userspace-networking' "$GITHUB_WORKSPACE/libwrt/files/etc/init.d/tailscale"; then
+            echo "OK   files/etc/init.d/tailscale 带 userspace-networking（与设备现状一致）"
+          else
+            echo "::warning::仓库里的 tailscale init 没有 userspace-networking，会与设备行为不一致"
+          fi
           FW=$(find "$B" -maxdepth 1 -type f \
             -name '*xiaomi_ax3600-stock*squashfs-sysupgrade*.bin' -print -quit)
           if [ -z "$FW" ]; then
@@ -432,6 +482,23 @@ jobs:
             echo "- 不再内置 uci-defaults 覆盖，disassoc_low_ack 走 OpenWrt 默认值。"
             echo "- 若以后又出现设备反复断-连（hostapd 报 excessive missing ACKs），手动补："
             echo "  uci set wireless.default_radio1.disassoc_low_ack=0 && uci commit wireless && wifi reload"
+            echo ""
+            echo "### Tailscale（2026-12-01 起编进固件）"
+            echo "- 内置 tailscale 1.104.1 + luci-app-tailscale-community + 中文包，"
+            echo "  节点 ax3600-gw，userspace-networking 模式（不起内核 tun）。"
+            echo "- 登录状态 /etc/tailscale/tailscaled.state 已加入 /etc/sysupgrade.conf 白名单，"
+            echo "  刷机保留配置后不需要重新认证；带 -n 刷机则需要重新登录。"
+            echo "- 子网路由 192.168.1.0/24 的自动批准写在云端 ACL（autoApprovers），"
+            echo "  不会随固件变；换设备/重登后跑一次 /usr/bin/tailscale-autoapprove.sh all 即可。"
+            echo "- 为什么 dev 的 /etc/init.d/tailscale 被放进 files/：它带 --tun=userspace-networking，"
+            echo "  包自带的 init 没有这段，不覆盖的话行为会变。"
+            echo ""
+            echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
+            echo "- /etc/aghcore_install.sh、四个 /usr/bin 看护/IPv6 脚本、/www/cgi-bin/flashnow、"
+            echo "  tailscale 的 config/init 都直接编进镜像，第一次开机就在。"
+            echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
+            echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
+            echo "- 这七个文件在仓库里必须保持可执行（git 里记的是 100755），workflow 有断言拦。"
             echo ""
             echo "### 刷机后还会保留什么、会丢什么"
             echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/passwall、/etc/sysupgrade.conf 白名单。"

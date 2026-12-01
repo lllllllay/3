@@ -44,6 +44,15 @@
 #   不走「系统 → 软件包」页面，但若 GitHub raw 不通需切 CDN 或手动上传
 # 刷机后一条命令：apk add sing-box luci-app-homeproxy
 # 包清单对两种基线通用；切换基线时由 workflow 的 defconfig 断言复核。
+#
+# 2026-12-01 修订（追平用户 11-28～12-01 对路由器的改动）：
+#   - 设备重新刷过一次（r0-000a4e7 -> r0-54a6920），刷完 /usr 侧照旧清空。
+#   - 新增 Tailscale（tailscale + luci-app-tailscale-community + 中文包），见下面「Tailscale」段。
+#   - 补齐 luci-i18n-firewall / luci-i18n-package-manager 两个中文包（之前刷完手动装的）。
+#   - 仓库恢复 files/ 目录（2026-11-22 曾整目录删除，现在只放"设备上改过、且必须跟着固件走"
+#     的少数脚本）：AGH 补内核脚本、四个看护/IPv6 脚本、flashnow CGI、tailscale 的 config 与 init。
+#     它们原本靠 /etc/sysupgrade.conf 白名单跨刷机存活，白名单一旦丢/改就全没，
+#     而 /www/cgi-bin/flashnow 已经在这次刷机后消失了（白名单里那条成了空指针）。
 
 ##### Target（关键：必须选对机型）#####
 CONFIG_TARGET_qualcommax=y
@@ -118,6 +127,8 @@ CONFIG_NSS_MEM_PROFILE_HIGH=y
 #      只有恢复出厂 / 带 -n 刷机时首启没内核，进插件页点一次「安装内核」即可。
 #   3) 编进 luci-app-adguardhome-lite（workflow 克隆上游后把 src/luci-app-adguardhome-lite
 #      拷进 package/，该仓库根目录没有 Makefile，包在子目录里）。
+#      上游版本随 main 走：2026-11-22 时是 1.3.7-9，2026-12-01 现网已经是 1.3.13-r2，
+#      每次编译 clone --depth 1 取最新，不需要在这里钉版本。
 #
 # 它的 LUCI_DEPENDS：luci-base + luci-compat + luci-lib-jsonc + curl + wget-ssl + ca-bundle
 # （luci-compat / luci-lib-jsonc 由 passwall 带入，curl / ca-bundle 本节已选）。
@@ -241,6 +252,10 @@ CONFIG_PACKAGE_dnsmasq-full=y
 ##### LuCI 中文 / 基础工具（保持与现网一致）#####
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+# 2026-12-01 补：现网这两处中文包是刷完机手动 apk add 的（11-30 那次），
+# 不编进来每次刷机界面都会回到英文，索性钉进固件。
+CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
 CONFIG_PACKAGE_default-settings-chn=y
 CONFIG_PACKAGE_bash=y
 CONFIG_PACKAGE_bind-dig=y
@@ -260,6 +275,23 @@ CONFIG_PACKAGE_etherwake=y
 CONFIG_PACKAGE_luci-app-cpufreq=y
 CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=y
 CONFIG_PACKAGE_tcpdump=y
+
+##### Tailscale（2026-12-01 新增：设备上已经装好、在用，编进固件免得每次刷完重装）#####
+# 现网实测（2026-12-01，192.168.1.121）：
+#   tailscale 1.104.1-r1            —— 26MB 二进制，/usr/sbin/tailscaled
+#   luci-app-tailscale-community    —— 来自 luci feed 的第三方前端（不是官方 luci-app-tailscale）
+#   节点名 ax3600-gw，宣告 192.168.1.0/24 子网路由，手机/平板在外网可直接访问家里内网；
+#   子网路由的自动批准写死在云端 ACL（autoApprovers.routes），不再依赖网页手动点「批准」。
+# 两个和固件有关的细节：
+#   1) 设备上的 /etc/init.d/tailscale 被改成 `--tun=userspace-networking`（用户态模式，
+#      不起内核 tun 设备），所以它不依赖 kmod-tun；本仓库把这份改过的 init 放进 files/，
+#      否则每次编译出来的 init 会把这段参数覆盖掉、行为就变了。
+#   2) 登录状态在 /etc/tailscale/tailscaled.state。它不是 conffile，刷机默认会丢，
+#      已把 /etc/tailscale 加进 /etc/sysupgrade.conf 白名单，刷完不用重新认证。
+#      /etc/config/tailscale 是包自带的 conffile，本来就会保留。
+CONFIG_PACKAGE_tailscale=y
+CONFIG_PACKAGE_luci-app-tailscale-community=y
+CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y
 
 
 ##### 附加 kmod（本固件唯一必须编入的代理相关部分；用户要求保留全套）#####

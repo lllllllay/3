@@ -1,0 +1,55 @@
+#!/bin/sh
+# /www/cgi-bin/flashnow —— 后台刷机入口，绕开 LuCI 的 ubus 超时
+#
+# 背景：LuCI 新版用 ucode 的 fs.exec 同步等 /sbin/sysupgrade 跑完，这层 RPC 走 ubus，
+# 默认约 30 秒上限；而保留资料刷机的备份要 40 秒上下，必然超窗。请求被取消后
+# sysupgrade 往断掉的管道写日志被 SIGPIPE 杀掉，正好死在「备份完成、还没写盘」，
+# 表现就是上传 100% 却什么都没发生（flag_boot_success 仍是 1）。
+# 所以这里只用 CGI 做两件事：校验镜像、把 sysupgrade 甩到后台，然后立刻返回。
+#
+# 用法：
+#   http://<路由器IP>/cgi-bin/flashnow         先校验，通过就立刻后台刷
+#   http://<路由器IP>/cgi-bin/flashnow?dry=1   只校验，不刷（用来确认镜像没坏）
+# 刷完会自动重启，整个过程 2~4 分钟，期间绝对不要断电。
+
+FW=/tmp/firmware.bin
+LOG=/tmp/flashnow.log
+
+say() {
+	printf 'Content-Type: text/plain; charset=utf-8\n\n%s\n' "$*"
+}
+
+# LuCI 上传的镜像一般落在 /tmp/firmware.bin；找不到就取 /tmp 下最新的 .bin
+if [ ! -f "$FW" ]; then
+	FW=$(ls -t /tmp/*.bin 2>/dev/null | head -n 1)
+fi
+
+if [ -z "$FW" ] || [ ! -f "$FW" ]; then
+	say "ERROR: 没找到固件文件。请先在 LuCI「系统 → 备份/升级」上传镜像，再打开本页面。"
+	exit 1
+fi
+
+SZ=$(ls -l "$FW" | awk '{print $5}')
+if ! /sbin/sysupgrade -T "$FW" > /tmp/flashnow-test.log 2>&1; then
+	say "ERROR: 镜像校验失败（$FW, ${SZ} bytes）：$(cat /tmp/flashnow-test.log)"
+	exit 1
+fi
+
+case "$QUERY_STRING" in
+	*dry=1*)
+		say "OK: 镜像校验通过（$FW, ${SZ} bytes），未刷写。"
+		exit 0
+		;;
+esac
+
+say "OK: 校验通过（$FW, ${SZ} bytes），已转入后台刷机。约 2~4 分钟后设备自动重启，期间不要断电。"
+
+{
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')] flashnow 触发 sysupgrade $FW"
+} > "$LOG"
+
+# setsid 脱离当前会话，uhttpd 关掉 CGI 后进程继续跑；stdin/stdout 全部脱离管道，
+# 不会因为客户端断开被 SIGPIPE 带走。
+setsid /sbin/sysupgrade -v "$FW" >> "$LOG" 2>&1 < /dev/null &
+
+exit 0
