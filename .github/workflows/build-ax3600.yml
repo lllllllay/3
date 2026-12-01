@@ -277,24 +277,35 @@ jobs:
             echo "OK   镜像不含 xray-core / sing-box / hysteria / geoview / mihomo"
           fi
           echo "=== 断言 4：不应出现任何代理前端（Passwall/OpenClash/HomeProxy/Nikki）==="
-          PROXY=$(grep -E '^CONFIG_PACKAGE_(luci-app-(openclash|homeproxy|nikki|passwall)|ruby|ruby-yaml|dnsmasq_full_nftset)=y' .config || true)
+          # 2026-12-01 第三次误判：dnsmasq_full_nftset 不是代理前端，它是 dnsmasq-full 的
+          # 编译特性开关（把解析结果写进 nftset），选中 dnsmasq-full 后默认就是 y。
+          # 它不拉任何代理包，对 AGH/分流场景反而有用，所以不拦、只在下面打一行 NOTE。
+          PROXY=$(grep -E '^CONFIG_PACKAGE_(luci-app-(openclash|homeproxy|nikki|passwall)|ruby|ruby-yaml)=y' .config || true)
           if [ -n "$PROXY" ]; then
             echo "::error::以下代理前端被选中，与现网不一致：$PROXY"; exit 1
           else
             echo "OK   固件不含任何代理前端（openclash / homeproxy / nikki / passwall / ruby）"
           fi
+          grep -qx 'CONFIG_PACKAGE_dnsmasq_full_nftset=y' .config && \
+            echo "NOTE dnsmasq-full 的 nftset 特性已开启（默认 y，属 dnsmasq 自身能力，不是代理）" || true
           echo "=== 后续 apk 安装所需的 kmod 是否都已编入（这些无法在线安装）==="
           kmiss=0
-          for p in kmod-tun kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy kmod-nft-socket; do
+          for p in kmod-tun kmod-inet-diag kmod-netlink-diag kmod-nft-tproxy kmod-nft-socket kmod-wireguard; do
             if grep -qx "CONFIG_PACKAGE_$p=y" .config; then echo "OK   $p"; else echo "MISS $p"; kmiss=1; fi
           done
-          [ "$kmiss" -eq 0 ] || echo "::warning::上述 kmod 缺失会让以后 apk add sing-box / luci-app-homeproxy 失败或功能不全"
-          echo "=== WireGuard 复核（应为空）==="
-          WG=$(grep -E '^CONFIG_PACKAGE_(wireguard-tools|kmod-wireguard|luci-proto-wireguard)=y' .config || true)
-          if [ -n "$WG" ]; then
-            echo "::warning::WireGuard 仍被选中，可能是 target 默认包集带入：$WG"
+          [ "$kmiss" -eq 0 ] || echo "::warning::上述 kmod 缺失会让以后 apk add sing-box / luci-app-homeproxy / wireguard-tools 失败或功能不全"
+          echo "=== WireGuard 复核（kmod 必须选，userspace 按用户要求不选）==="
+          # 2026-12-01 用户改口：kmod 依赖编进固件，wireguard-tools / LuCI 前端刷完自己装。
+          if grep -qx 'CONFIG_PACKAGE_kmod-wireguard=y' .config; then
+            echo "OK   kmod-wireguard 已选中（模块与其依赖会随镜像走）"
           else
-            echo "OK   WireGuard 三个包均未选中"
+            echo "::warning::kmod-wireguard 未选中，设备上 apk add wireguard-tools 会解析失败"
+          fi
+          WT=$(grep -E '^CONFIG_PACKAGE_(wireguard-tools|luci-proto-wireguard|rpcd-mod-wireguard)=y' .config || true)
+          if [ -n "$WT" ]; then
+            echo "NOTE userspace 也被选中了（按理应留给手动安装，检查是谁拉进来的）：$WT"
+          else
+            echo "OK   wireguard-tools / luci-proto-wireguard / rpcd-mod-wireguard 均未选中"
           fi
           echo "=== 附加 kmod 生效报告（MISS = 源码无此包或被 target 排除，已跳过，不影响编译）==="
           grep -E '^CONFIG_PACKAGE_kmod-' "$GITHUB_WORKSPACE/config.seed" \
