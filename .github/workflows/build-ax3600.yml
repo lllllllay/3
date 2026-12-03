@@ -71,11 +71,12 @@ jobs:
           # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（装完所有包之后），
           # 所以这里放的都是"设备上手工改过、且必须跟固件一致"的文件：
           #   etc/aghcore_install.sh        AGH 内核补装（跟随 uci 的 beta/stable 通道）
-          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger,tailscale-autoapprove}.sh
+          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger}.sh
+          #   etc/uci-defaults/99-zzz-side-router-cleanup   首启摘掉无用的 ECM 限速 include
           #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
           #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
           #   etc/rc.local                  开机补 AGH 内核 + br-lan 的 GRO/UDP 优化
-          #   etc/crontabs/root             看护与备份的定时任务
+          #   etc/crontabs/root             看护、备份、tailscale0 MTU 的定时任务
           #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
           # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
           # 白名单一丢就全没（11-28 那次刷机后 /www/cgi-bin/flashnow 就是这么消失的）。
@@ -89,16 +90,18 @@ jobs:
           find "$GITHUB_WORKSPACE/libwrt/files" -type f -printf '%M %10s %p\n' | sort -k3
           bad=0
           for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+                   files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
-                   files/usr/bin/tailscale-autoapprove.sh files/www/cgi-bin/flashnow; do
+                   files/www/cgi-bin/flashnow; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
           [ "$bad" -eq 0 ] || exit 1
           for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+                   files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
-                   files/usr/bin/tailscale-autoapprove.sh files/www/cgi-bin/flashnow; do
+                   files/www/cgi-bin/flashnow; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
           done
 
@@ -563,8 +566,9 @@ jobs:
             echo "  现在真有 tailscale0（100.113.93.12/32），子网路由 192.168.1.0/24 由云端 ACL 自动批准。"
             echo "- 登录状态 /etc/tailscale/tailscaled.state 已在 /etc/sysupgrade.conf 白名单里，"
             echo "  保留配置刷机不需要重新认证；带 -n 刷机则需要重新登录。"
-            echo "- /usr/bin/tailscale-autoapprove.sh 已编进固件；API token 在 /root/.ts_api_token，"
-            echo "  属敏感文件、不在白名单，重装后自己写一次。"
+            echo "- 子网路由的批准写死在云端 ACL（autoApprovers.routes），一次生效永久有效，"
+            echo "  所以 tailscale-autoapprove.sh 那个走 socks 1070 的脚本已于 2026-12-03 从 files/ 移除。"
+            echo "- /etc/crontabs/root 里每 3 分钟把 tailscale0 的 MTU 钉到 1200（12-02 加的设备侧规则，已入库）。"
             echo ""
             echo "### WireGuard（依赖随镜像，本体手动装）"
             echo "- 镜像里有 kmod-wireguard + kmod-crypto-lib-chacha20poly1305 / curve25519 + kmod-udptunnel4/6，"
@@ -588,6 +592,11 @@ jobs:
             echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
             echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
             echo "- 脚本在仓库里必须保持可执行（git 记 100755），workflow 有 +x 与 sh -n 断言。"
+            echo "- etc/uci-defaults/99-zzz-side-router-cleanup：首启检查有没有 wan zone，"
+            echo "  没有就摘掉 firewall.qcanssecm（ECM 限速片段往不存在的 forward_wan 插规则，"
+            echo "  每次开机都刷一条 Include failed）。它在 99-qca-nss-ecm 之后跑，能压住默认写回。"
+            echo "- 2026-12-03 起 files/ 不再带 tailscale-autoapprove.sh（依赖已退役的 socks 1070，"
+            echo "  子网路由批准已由云端 ACL 固化）。"
             echo ""
             echo "### 刷机后还会保留什么、会丢什么"
             echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/AdGuardHome.yaml、/etc/tailscale、白名单。"

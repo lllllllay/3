@@ -64,6 +64,16 @@
 #     files/etc/rc.local（AGH 补内核 + br-lan 的 GRO/UDP 优化）、files/etc/crontabs/root。
 #   - Tailscale 从 userspace 模式切回内核模式（switch_kernel.sh 删掉了 --tun 参数，
 #     现在真有 tailscale0，100.113.93.12/32），files/ 里的 init 同步更新。
+#
+# 2026-12-03 修订：
+#   - 新增 UPnP（miniupnpd-nftables + luci-app-upnp + kmod-nf-nat），见下面「UPnP」段。
+#   - 新增 WireGuard 的内核模块（kmod-wireguard 及 crypto/udptunnel 链），
+#     userspace（wireguard-tools / luci-proto-wireguard）按用户要求留给刷机后 apk add。
+#   - files/etc/crontabs/root 补上设备侧 12-02 加的 tailscale0 MTU=1200 定时任务。
+#   - 删除 files/usr/bin/tailscale-autoapprove.sh（依赖已退役的 socks 1070，
+#     子网路由批准已由云端 ACL autoApprovers 固化）。
+#   - 新增 files/etc/uci-defaults/99-zzz-side-router-cleanup：首启摘掉 firewall.qcanssecm
+#     （ECM 限速片段往不存在的 forward_wan 链插规则，每次开机刷一条 Include failed）。
 
 ##### Target（关键：必须选对机型）#####
 CONFIG_TARGET_qualcommax=y

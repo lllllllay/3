@@ -1,0 +1,24 @@
+#!/bin/sh
+# 单臂旁路由清理（2026-12-03）
+#
+# 背景：/rom/etc/uci-defaults/99-qca-nss-ecm 每次刷机都会把
+#   firewall.qcanssecm = include /etc/firewall.d/qca-nss-ecm
+# 写回配置。那个片段在 fw4 分支里往 inet fw4 forward_wan 插入 ECM 限速规则，
+# 但本机是单臂旁路由，firewall 只有 lan zone + tailscale zone，没有 wan zone，
+# 也就没有 forward_wan 链，于是每次开机 procd 都记一条：
+#   Include '/etc/firewall.d/qca-nss-ecm' failed with exit code 1
+# 纯旁路由没有 wan 转发路径，这个限速没有作用对象，直接摘掉 include。
+# 文件名以 99-zzz 开头，保证在 99-qca-nss-ecm 之后执行（run-parts 按字典序）。
+# 以后真把本机改回主路由（有 wan zone），这里会自动跳过删除。
+
+[ -n "$(uci -q get firewall.qcanssecm)" ] || exit 0
+
+if uci show firewall | grep -q "\.name='wan'"; then
+	echo "ucidefault: 存在 wan zone，保留 ECM 限速 include"
+	exit 0
+fi
+
+uci -q delete firewall.qcanssecm
+uci -q commit firewall
+echo "ucidefault: 已移除 firewall.qcanssecm（无 wan zone，纯旁路由用不到）"
+exit 0
