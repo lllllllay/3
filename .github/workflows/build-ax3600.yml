@@ -160,7 +160,7 @@ jobs:
           echo "=== 固件必编包（缺一个就终止）==="
           miss=0
           for p in luci-theme-vantage luci-app-vantage luci-app-adguardhome-lite \
-                   tailscale luci-app-tailscale-community; do
+                   tailscale luci-app-tailscale-community luci-app-upnp miniupnpd; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "MISS $p"; miss=1; fi
           done
@@ -236,10 +236,18 @@ jobs:
                    CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y \
                    CONFIG_PACKAGE_kmod-wireguard=y CONFIG_PACKAGE_kmod-crypto-lib-chacha20poly1305=y \
                    CONFIG_PACKAGE_kmod-crypto-lib-curve25519=y CONFIG_PACKAGE_kmod-udptunnel4=y \
-                   CONFIG_PACKAGE_kmod-udptunnel6=y; do
+                   CONFIG_PACKAGE_kmod-udptunnel6=y \
+                   CONFIG_PACKAGE_miniupnpd-nftables=y CONFIG_PACKAGE_luci-app-upnp=y \
+                   CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y CONFIG_PACKAGE_kmod-nft-nat=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
+          echo "=== 断言 2a：UPnP 只能选 nftables 变体（两个变体 CONFLICTS，都选会打架）==="
+          if grep -qx 'CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then
+            echo "::error::miniupnpd-iptables 被选中：本机是 fw4(nft)，且与 miniupnpd-nftables CONFLICTS，立即终止"; exit 1
+          else
+            echo "OK   miniupnpd-iptables 未选中（fw4 场景应走 nftables 变体）"
+          fi
           echo "=== 断言 2b：旧的 AGH 前端和 adguardhome 本体包不得被选中 ==="
           # 旧的 luci-app-adguardhome 与 lite 的 CONFLICTS 冲突；adguardhome 包会带一份二进制和
           # /etc/init.d/adguardhome，跟 lite 抢 :53、抢启动顺序。两者都必须为 n。
@@ -477,6 +485,19 @@ jobs:
           else
             echo "OK   wireguard-tools / luci-proto-wireguard 都不在镜像里（按用户要求留给手动安装）"
           fi
+          echo "=== UPnP 复核（2026-12-03 用户要求编进固件）==="
+          if grep -qE '^miniupnpd-nftables ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 miniupnpd-nftables"
+          elif grep -qE '^miniupnpd-iptables ' "$B"/*.manifest; then
+            echo "::error::manifest 里是 iptables 变体，与 fw4 不符（fw3 时代的写法），拒绝产出"; exit 1
+          else
+            echo "::error::manifest 里没有 miniupnpd，UPnP 没编进去"; exit 1
+          fi
+          if grep -qE '^luci-app-upnp ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 luci-app-upnp（服务 → UPnP IGD & PCP/NAT-PMP）"
+          else
+            echo "::warning::luci-app-upnp 没进镜像，只能靠 uci 改 /etc/config/upnpd"
+          fi
           echo "=== files/ 覆盖核对（tailscale init 必须与设备一致：内核模式，无 --tun）==="
           if grep -q 'userspace-networking' "$GITHUB_WORKSPACE/libwrt/files/etc/init.d/tailscale"; then
             echo "::warning::files 里的 tailscale init 还带 userspace-networking，与设备（内核模式）不一致"
@@ -553,6 +574,14 @@ jobs:
             echo "  （现网源不发布任何 kmod，所以只有内核模块编进镜像，这条命令才可能成功）"
             echo "- 装完确认：\`lsmod | grep wireguard\`、\`wg --version\`；LuCI 里「网络 → 接口 → 添加 → WireGuard VPN」。"
             echo ""
+            echo "### UPnP（2026-12-03 起编进固件）"
+            echo "- 包：miniupnpd-nftables（fw4 变体）+ luci-app-upnp + 中文包；kmod-nft-nat / kmod-nf-nat。"
+            echo "- 【没选】miniupnpd-iptables：那是 fw3 的变体，与 nftables 版 CONFLICTS，两个都选会冲突。"
+            echo "- 状态：/etc/config/upnpd 里 enabled='0'（旧镜像残留的配置），刷完默认不开。"
+            echo "- 开之前注意拓扑：本机是单臂旁路由，没有 wan zone、没有 masq，external_iface 也没设。"
+            echo "  miniupnpd 要求外网接口与 internal_iface(lan) 不同，否则起不来。"
+            echo "  真要用（比如做主路由 NAT），先 uci set upnpd.config.external_iface=<接口> 再 enabled=1。"
+            echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
             echo "- AGH 补内核脚本、五个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
             echo "  rc.local、crontabs/root、sysctl.conf、sysctl.d/90-router-tune.conf 全部编进镜像。"
@@ -588,6 +617,7 @@ jobs:
           # 隧道 / 诊断 / nft 扩展 / QoS / NSS 卸载 / 无线。缺任何一个都会让现网功能退化。
           BASE='kmod-tun
           kmod-wireguard
+          kmod-nft-nat
           kmod-udptunnel4
           kmod-udptunnel6
           kmod-inet-diag

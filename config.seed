@@ -259,6 +259,34 @@ CONFIG_PACKAGE_luci-app-cpufreq=y
 CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=y
 CONFIG_PACKAGE_tcpdump=y
 
+##### UPnP（2026-12-03 用户要求：UPnP IGD + PCP/NAT-PMP 编进固件）#####
+# 现网实测（2026-12-03，192.168.1.121）：
+#   /etc/config/upnpd 存在（enabled='0'，internal_iface='lan'，secure_mode='1'，
+#   download 20480 / upload 2048），但没有 /etc/init.d/miniupnpd，apk list 里也没有
+#   任何 upnp 包 —— 说明这份配置是 sysupgrade 从旧镜像带过来的残留，程序本身早没了。
+# 变体选择（关键）：
+#   miniupnpd 有两个互斥变体，CONFLICTS 关系：
+#     miniupnpd-iptables  —— 走 iptables/ip4tc/libnetfilter-conntrack，适合 fw3
+#     miniupnpd-nftables  —— 走 libnftnl + /usr/share/nftables.d，适合 fw4（本机就是 fw4）
+#   只选 nftables 版；两个都选会直接冲突。luci-app-upnp 的 LUCI_DEPENDS 写的是 +miniupnpd，
+#   由两个变体共同 PROVIDES，选 nftables 变体即可满足。
+# 依赖链（Makefile 里只写了用户态库，kmod 得我们自己补）：
+#   miniupnpd-nftables -> libnftnl libmnl libuuid libcap-ng
+#   kmod-nft-nat       -> UPNP 要往 inet 表插 DNAT/SNAT 规则，必须有 nft NAT 支持
+#   kmod-nf-nat        -> nft-nat 依赖，随它自动带入，这里显式写便于 diff
+# 使用前提（和本机拓扑强相关，刷完不一定能直接跑）：
+#   本机是单臂旁路由，firewall 只有 lan zone + tailscale zone，没有 wan zone、没有 masq。
+#   miniupnpd 需要一个"外网接口"来插端口映射规则，且内外网接口不能是同一个；
+#   现在 upnpd.config 里没有 external_iface，默认会取默认路由所在接口（br-lan），
+#   与 internal_iface 相同 → 启动会失败。真要用，得先把 external_iface 指到某个
+#   真的做 NAT 的接口（例如把它改成主路由），否则开了也没意义。
+CONFIG_PACKAGE_miniupnpd-nftables=y
+CONFIG_PACKAGE_luci-app-upnp=y
+CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
+# kmod：nft NAT（UPNP 插规则的前提）。kmod-nft-nat 下面「nft 扩展」段已有，
+# 这里只补 kmod-nf-nat（nft-nat 的底层依赖），避免同一个符号写两遍。
+CONFIG_PACKAGE_kmod-nf-nat=y
+
 ##### Tailscale（2026-12-01 新增：设备上已经装好、在用，编进固件免得每次刷完重装）#####
 # 现网实测（2026-12-01，192.168.1.121）：
 #   tailscale 1.104.1-r1            —— 26MB 二进制，/usr/sbin/tailscaled
