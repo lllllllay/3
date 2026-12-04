@@ -1,0 +1,10 @@
+# tailscale0 的 MTU 被压在 1200，转发链必须钳 MSS，
+# 否则经隧道访问 LAN 时大包会被静默丢弃（TCP 能握手、一传数据就卡死）。
+# 独立建表挂 mangle 优先级，早于 fw4 的 filter，避免被 forward_tailscale 的 accept 跳过。
+table inet ts_mss {
+	chain mss {
+		type filter hook forward priority -150; policy accept;
+		iifname "tailscale0" tcp flags syn tcp option maxseg size set 1160 counter
+		oifname "tailscale0" tcp flags syn tcp option maxseg size set 1160 counter
+	}
+}

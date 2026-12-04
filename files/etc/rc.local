@@ -1,4 +1,13 @@
 # 开机自启脚本（刷机后自动补装 AdGuard Home 内核）
 [ -x /etc/aghcore_install.sh ] && (/etc/aghcore_install.sh >/dev/null 2>&1 &)
 ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1
+
+# tailscale0 的 MTU 是 1200，转发链必须钳 MSS，否则经隧道访问 LAN 时大包被静默丢弃
+# （表现：TCP 能握手，一传数据就卡死 / SMB 报 Input/output error）
+nft -f /etc/ts-mss.nft 2>/dev/null
+
+# 子网路由：让 tailnet 里的设备能访问本机 LAN。幂等操作，未登录时静默失败不影响启动；
+# 云端 ACL 的 autoApprovers 会自动批准 192.168.1.0/24，不用去后台手点。
+(sleep 8; tailscale set --advertise-routes=192.168.1.0/24 >/dev/null 2>&1) &
+
 exit 0

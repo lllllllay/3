@@ -75,8 +75,10 @@ jobs:
           #   etc/uci-defaults/99-zzz-side-router-cleanup   首启摘掉无用的 ECM 限速 include
           #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
           #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
-          #   etc/rc.local                  开机补 AGH 内核 + br-lan 的 GRO/UDP 优化
-          #   etc/crontabs/root             看护、备份、tailscale0 MTU 的定时任务
+          #   usr/bin/{ts_monitor,ts_watchdog}.sh   tailscale 掉线取证 + 端点卡死自愈
+          #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 只有 1200 MTU）
+          #   etc/rc.local                  开机补 AGH 内核 + GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
+          #   etc/crontabs/root             看护、备份、tailscale0 MTU、tailscale 监控的定时任务
           #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
           # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
           # 白名单一丢就全没（11-28 那次刷机后 /www/cgi-bin/flashnow 就是这么消失的）。
@@ -93,6 +95,7 @@ jobs:
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
+                   files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
                    files/www/cgi-bin/flashnow; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
@@ -101,8 +104,17 @@ jobs:
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
+                   files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
                    files/www/cgi-bin/flashnow; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
+          done
+          # MSS 钳制表：两条方向都必须有，且值要是 1160（= tailscale0 的 1200 - 40）
+          MSS="$GITHUB_WORKSPACE/libwrt/files/etc/ts-mss.nft"
+          if [ ! -f "$MSS" ]; then
+            echo "::error::files/etc/ts-mss.nft 缺失，经隧道访问 LAN 会撞 MTU 黑洞"; exit 1
+          fi
+          for pat in 'table inet ts_mss' 'iifname "tailscale0" tcp flags syn' 'oifname "tailscale0" tcp flags syn' 'maxseg size set 1160'; do
+            grep -qF "$pat" "$MSS" && echo "OK   ts-mss.nft: $pat" || { echo "::error::ts-mss.nft 缺 $pat"; exit 1; }
           done
 
       - name: 追加 Vantage 主题源，更新并安装 feeds

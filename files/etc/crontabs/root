@@ -4,3 +4,5 @@
 */10 * * * * /usr/bin/ipv6_gw_pin.sh >/dev/null 2>&1
 */30 * * * * /etc/aghcore_install.sh >/dev/null 2>&1
 */3 * * * * /sbin/ip link set tailscale0 mtu 1200 2>/dev/null
+* * * * * /usr/bin/ts_monitor.sh >/dev/null 2>&1
+*/2 * * * * /usr/bin/ts_watchdog.sh >/dev/null 2>&1
