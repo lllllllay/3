@@ -151,15 +151,24 @@ jobs:
           grep -E '^src-git' feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          echo "=== Vantage / 代理基础依赖落位检查 ==="
-          for p in luci-theme-vantage luci-app-vantage luci-app-tailscale-community tailscale; do
-            hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
+          # rtp2httpd（IPTV 组播转 HTTP，2026-12-11 起编入）：
+          # 优先用默认 feeds（openwrt/video 或 luci 里可能已经带），找不到就按上游文档
+          # 把 stackia/rtp2httpd 当独立 feed 追加进来 —— 那个仓库根目录就是包目录，
+          # 同时提供 rtp2httpd 与 luci-app-rtp2httpd，能保证一定有包可编。
+          if ! find feeds package -maxdepth 8 -type d -name rtp2httpd -print -quit 2>/dev/null | grep -q .; then
+            echo "rtp2httpd 不在默认 feeds，追加 stackia/rtp2httpd"
+            echo 'src-git rtp2httpd https://github.com/stackia/rtp2httpd.git' >> feeds.conf.default
+            ./scripts/feeds update -a
+            ./scripts/feeds install -a
+          fi
+          echo "=== 关键包落位检查（Vantage / tailscale / SmartDNS / IPTV / 测速）==="
+          for p in luci-theme-vantage luci-app-vantage luci-app-tailscale-community tailscale \
+                   smartdns luci-app-smartdns rtp2httpd luci-app-rtp2httpd iperf3; do
+            hit=$(find feeds package -maxdepth 8 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "::error::$p 未安装到 package/feeds，编不进固件"; exit 1; fi
           done
-          # passwall 相关只做"不存在"取证，不再要求存在
-          # 注意：LibWrt 的 feeds.conf.default 默认就带 passwall_luci / passwall_packages 两个源，
-          # 所以 luci-app-passwall 目录必然在 feeds 里（我们只是不选中它，也不额外追加源）。
-          for p in luci-app-passwall smartdns luci-app-smartdns; do
+          # passwall 相关只做"不存在"取证，不再要求存在（12-01 起不再编进固件）
+          for p in luci-app-passwall; do
             hit=$(find package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "NOTE $p 在源码树里（默认 feed 带入，未选中 → 不进镜像：$hit）"; else echo "OK   $p 不在源码树"; fi
           done
@@ -268,7 +277,11 @@ jobs:
                    CONFIG_PACKAGE_kmod-crypto-lib-curve25519=y CONFIG_PACKAGE_kmod-udptunnel4=y \
                    CONFIG_PACKAGE_kmod-udptunnel6=y \
                    CONFIG_PACKAGE_miniupnpd-nftables=y CONFIG_PACKAGE_luci-app-upnp=y \
-                   CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y CONFIG_PACKAGE_kmod-nft-nat=y; do
+                   CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y CONFIG_PACKAGE_kmod-nft-nat=y \
+                   CONFIG_PACKAGE_smartdns=y CONFIG_PACKAGE_luci-app-smartdns=y \
+                   CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y \
+                   CONFIG_PACKAGE_rtp2httpd=y CONFIG_PACKAGE_luci-app-rtp2httpd=y \
+                   CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-cn=y CONFIG_PACKAGE_iperf3=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
@@ -289,18 +302,20 @@ jobs:
               echo "OK   $s 未选中"
             fi
           done
-          echo "=== 断言 2c：代理前端与 SmartDNS 必须整块不在（2026-12-01 用户已卸载）==="
+          echo "=== 断言 2c：Passwall 前端必须整块不在；SmartDNS 12-11 起改回编入 ==="
           # 只看"包本身"，不看 INCLUDE_* 子选项。LibWrt 的 feeds.conf.default 默认就带 passwall
           # 两个源，所以 luci-app-passwall 的 Config.in 一直在源码树里；那些
           # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Haproxy 之类的开关是 default y 的菜单项，
           # make defconfig 会照默认写成 y —— 但父包没选，它们只是惰性开关，不会编进镜像
           # （2026-12-01 这次就是死在这里，纯误判）。
-          PWY=$(grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-app-smartdns|smartdns|luci-i18n-passwall-zh-cn|luci-i18n-smartdns-zh-cn)=y' .config || true)
+          # 2026-12-11 变更：用户 12-09 把 SmartDNS 装回来了，且它是 AGH 的 :6053 上游，
+          # 所以 smartdns 三件套从"必须不在"改成"必须编入"（已并入上面的断言 2）。
+          PWY=$(grep -E '^CONFIG_PACKAGE_(luci-app-passwall|luci-i18n-passwall-zh-cn)=y' .config || true)
           if [ -n "$PWY" ]; then
-            echo "::error::这些被选中了，与现网（已卸载 Passwall/SmartDNS）不一致：$PWY"
+            echo "::error::Passwall 被选中了，与现网（已卸载）不一致：$PWY"
             exit 1
           else
-            echo "OK   passwall / smartdns 包本体全部未选中"
+            echo "OK   passwall 包本体未选中"
           fi
           INCL=$(grep -E '^CONFIG_PACKAGE_luci-app-passwall[A-Za-z0-9_]*=y' .config || true)
           if [ -n "$INCL" ]; then
