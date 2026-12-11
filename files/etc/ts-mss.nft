@@ -1,10 +1,12 @@
-# tailscale0 的 MTU 被压在 1200，转发链必须钳 MSS，
-# 否则经隧道访问 LAN 时大包会被静默丢弃（TCP 能握手、一传数据就卡死）。
-# 独立建表挂 mangle 优先级，早于 fw4 的 filter，避免被 forward_tailscale 的 accept 跳过。
+# tailscale0 的 MTU 钉在 1380（12-11 从 1200 上调），转发链照样要钳 MSS：
+# 1380 - 40(IPv6 头) = 1340，超过这个值的报文进隧道会被静默丢弃
+# （表现为 TCP 能握手、一传数据就 I/O error 或卡死）。
+# 独立建表挂 mangle（-150）优先级，早于 fw4 的 filter，避免被 forward_tailscale 的 accept 跳过。
+# 改了 MTU 必须同步改这里的数值：MSS = tailscale0 的 MTU - 40。
 table inet ts_mss {
 	chain mss {
 		type filter hook forward priority -150; policy accept;
-		iifname "tailscale0" tcp flags syn tcp option maxseg size set 1160 counter
-		oifname "tailscale0" tcp flags syn tcp option maxseg size set 1160 counter
+		iifname "tailscale0" tcp flags syn tcp option maxseg size set 1340 counter
+		oifname "tailscale0" tcp flags syn tcp option maxseg size set 1340 counter
 	}
 }

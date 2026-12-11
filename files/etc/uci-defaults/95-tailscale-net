@@ -1,0 +1,58 @@
+#!/bin/sh
+# Tailscale 接口与 firewall 放行兜底（2026-12-11）
+#
+# tailscale0 由 tailscaled 自己创建，但 fw4 要放行 tailscale0 <-> br-lan 的转发，
+# /etc/config/network 里必须有一个指向它的 interface，/etc/config/firewall 里必须有
+# 一个 network 含它的 zone，外加双向 forwarding。这几段是设备上手工 uci 加的，只活在
+# overlay：保留配置刷机能带过去，恢复出厂 / 全新安装就全没了，表现是
+# 「tailscale 连得上、LAN 里的机器全不通、SMB 一直超时」。
+#
+# 只在缺失时补，已有的配置（包括 MTU）一律不覆盖。
+
+CHANGED=0
+
+if ! uci -q get network.tailscale >/dev/null; then
+	uci set network.tailscale='interface'
+	uci set network.tailscale.proto='none'
+	uci set network.tailscale.device='tailscale0'
+	uci set network.tailscale.mtu='1380'
+	uci set network.tailscale.disabled='0'
+	CHANGED=1
+	echo "ucidefault: 补建 network.tailscale (tailscale0, mtu 1380)"
+fi
+
+if ! uci show firewall | grep -q "\.name='tailscale'"; then
+	sec=$(uci add firewall zone)
+	uci set firewall.$sec.name='tailscale'
+	uci set firewall.$sec.input='ACCEPT'
+	uci set firewall.$sec.output='ACCEPT'
+	uci set firewall.$sec.forward='ACCEPT'
+	uci set firewall.$sec.masq='0'
+	uci set firewall.$sec.mtu_fix='0'
+	uci set firewall.$sec.network='tailscale'
+	CHANGED=1
+	echo "ucidefault: 补建 firewall zone tailscale"
+fi
+
+if ! uci show firewall | grep -q "\.dest='tailscale'"; then
+	fwd=$(uci add firewall forwarding)
+	uci set firewall.$fwd.src='lan'
+	uci set firewall.$fwd.dest='tailscale'
+	CHANGED=1
+	echo "ucidefault: 补建 forwarding lan -> tailscale"
+fi
+
+if ! uci show firewall | grep -q "\.src='tailscale'"; then
+	fwd=$(uci add firewall forwarding)
+	uci set firewall.$fwd.src='tailscale'
+	uci set firewall.$fwd.dest='lan'
+	CHANGED=1
+	echo "ucidefault: 补建 forwarding tailscale -> lan"
+fi
+
+if [ "$CHANGED" = "1" ]; then
+	uci commit network
+	uci commit firewall
+fi
+
+exit 0

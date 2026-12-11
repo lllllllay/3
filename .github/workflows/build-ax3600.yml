@@ -20,7 +20,8 @@ jobs:
     # 依赖清单含 libncurses5-dev 等 22.04 专用包，不能贸然切 24.04。
     # 注意：ubuntu-22.04 自 2026-09-17 起进入弃用期，2027-04-17 彻底移除，
     # 期间可能排队变慢；若该标签不可用，需同步改依赖清单后再切换。
-    # 固件不编代理前端（Passwall / SmartDNS 已于 2026-12-01 整块移除），编译量回到常规规模。
+    # 固件不编代理前端（Passwall 已于 2026-12-01 移除；SmartDNS 12-09 重新装回，
+    # 12-11 起随固件编入 —— 它现在是 AGH 的 :6053 上游），编译量还是常规规模。
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
@@ -76,7 +77,9 @@ jobs:
           #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
           #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
           #   usr/bin/{ts_monitor,ts_watchdog}.sh   tailscale 掉线取证 + 端点卡死自愈
-          #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 只有 1200 MTU）
+          #   usr/bin/wm.sh                 网络健康看护 + 异常抓包（原 /root/wm.sh）
+          #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 MTU 1380 -> MSS 1340）
+          #   etc/uci-defaults/95-tailscale-net  首启兜底 network.tailscale + firewall zone/forwarding
           #   etc/rc.local                  开机补 AGH 内核 + GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
           #   etc/crontabs/root             看护、备份、tailscale0 MTU、tailscale 监控的定时任务
           #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
@@ -93,29 +96,41 @@ jobs:
           bad=0
           for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
+                   files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
                    files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
+                   files/usr/bin/wm.sh \
                    files/www/cgi-bin/flashnow; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
           [ "$bad" -eq 0 ] || exit 1
           for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
+                   files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
                    files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
                    files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
+                   files/usr/bin/wm.sh \
                    files/www/cgi-bin/flashnow; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
           done
-          # MSS 钳制表：两条方向都必须有，且值要是 1160（= tailscale0 的 1200 - 40）
+          # MSS 钳制表：两条方向都必须有，且值要是 1340（= tailscale0 的 1380 - 40）
           MSS="$GITHUB_WORKSPACE/libwrt/files/etc/ts-mss.nft"
           if [ ! -f "$MSS" ]; then
             echo "::error::files/etc/ts-mss.nft 缺失，经隧道访问 LAN 会撞 MTU 黑洞"; exit 1
           fi
-          for pat in 'table inet ts_mss' 'iifname "tailscale0" tcp flags syn' 'oifname "tailscale0" tcp flags syn' 'maxseg size set 1160'; do
+          for pat in 'table inet ts_mss' 'iifname "tailscale0" tcp flags syn' 'oifname "tailscale0" tcp flags syn' 'maxseg size set 1340'; do
             grep -qF "$pat" "$MSS" && echo "OK   ts-mss.nft: $pat" || { echo "::error::ts-mss.nft 缺 $pat"; exit 1; }
           done
+          # MTU 与 MSS 必须成对：钉 MTU 的任务写 1380，MSS 就得是 1340，改一个忘一个就会撞黑洞
+          CRONF="$GITHUB_WORKSPACE/libwrt/files/etc/crontabs/root"
+          grep -qF 'set tailscale0 mtu 1380' "$CRONF" \
+            && echo "OK   crontabs/root: tailscale0 mtu 1380" \
+            || { echo "::error::crontabs/root 里的 tailscale0 MTU 不是 1380"; exit 1; }
+          grep -qF '/usr/bin/wm.sh' "$CRONF" \
+            && echo "OK   crontabs/root: wm.sh 保活" \
+            || { echo "::error::crontabs/root 缺 wm.sh 保活任务"; exit 1; }
 
       - name: 追加 Vantage 主题源，更新并安装 feeds
         working-directory: libwrt
@@ -549,13 +564,18 @@ jobs:
             echo "- 配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
             echo "- 插件面板：LuCI「服务 → AdGuard Home 管理中心」，不需要访问 :3000。"
             echo ""
-            echo "### 代理（本版不含，和现网一致）"
-            echo "- Passwall / SmartDNS 已于 2026-12-01 在设备上卸载，本镜像不再编它们，"
-            echo "  也不再追加 passwall 的两个 feed，镜像约小 15MB（passwall 本体 + geoview 7.2MB + smartdns + 依赖）。"
-            echo "- 想装回来：设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn（现网源有 26.11.23），"
+            echo "### 代理（本版不含 Passwall）"
+            echo "- Passwall 已于 2026-12-01 在设备上卸载，本镜像不再编它，也不再追加 passwall 的两个 feed。"
+            echo "- SmartDNS：12-09 又装回来了，现在接在 AGH 下游（AGH :53 -> 127.0.0.1:6053），"
+            echo "  12-11 起随固件编入，smartdns / luci-app-smartdns / 中文包都在镜像里。"
+            echo "- 想装回 Passwall：设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn（现网源有 26.11.23），"
             echo "  协议核心照旧进「组件更新」自己装。要长期编进固件，把 config.seed 里那段注释恢复即可。"
-            echo "- DNS 链路：客户端 → AGH :53 → (阿里/腾讯 DoH)；内网 /lan/ 走 dnsmasq :1745。"
+            echo "- DNS 链路：客户端 -> AGH :53 -> (dnsmasq :1745 处理 /lan/ + smartdns :6053)。"
             echo "  不要开透明代理/TUN 抢 :53，会打断这条链路。"
+            echo ""
+            echo "### IPTV（2026-12-11 起编进固件）"
+            echo "- rtp2httpd 3.16.0（openwrt video feed）+ luci-app-rtp2httpd + 中文包，监听 :5140。"
+            echo "- 频道表在 /etc/rtp2httpd.d/iptv.m3u（湖南长沙电信 IPTV，组播转 HTTP），/etc 下刷机保留。"
             echo ""
             echo "### 网络调优（2026-12-01 新增，随固件走）"
             echo "- /etc/sysctl.conf：BBR（tcp_congestion_control=bbr）、IPv6 RA、关闭 ICMP redirect"
@@ -563,7 +583,8 @@ jobs:
             echo "  tcp_mtu_probing=1 / slow_start_after_idle=0 / somaxconn=1024"
             echo "  （/etc/sysctl.d 不在 sysupgrade 备份内，所以必须编进镜像）"
             echo "- /etc/rc.local：开机补 AGH 内核 + ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off"
-            echo "- /etc/crontabs/root：AGH 看护 10min、AGH 补内核 30min、IPv6 补路由 5min、网关钉 MAC 10min、"
+            echo "- /etc/crontabs/root：AGH 看护 10min、IPv6 补路由 5min、网关钉 MAC 10min、"
+            echo "  tailscale0 MTU 钉 1380（3min）、tailscale 监控 1min、看门狗 2min、wm.sh 保活 5min、"
             echo "  每周日 04:00 配置备份"
             echo ""
             echo "### 1G 内存（本机硬件已改 1G）"
@@ -580,7 +601,8 @@ jobs:
             echo "  保留配置刷机不需要重新认证；带 -n 刷机则需要重新登录。"
             echo "- 子网路由的批准写死在云端 ACL（autoApprovers.routes），一次生效永久有效，"
             echo "  所以 tailscale-autoapprove.sh 那个走 socks 1070 的脚本已于 2026-12-03 从 files/ 移除。"
-            echo "- /etc/crontabs/root 里每 3 分钟把 tailscale0 的 MTU 钉到 1200（12-02 加的设备侧规则，已入库）。"
+            echo "- /etc/crontabs/root 里每 3 分钟把 tailscale0 的 MTU 钉到 1380（12-11 从 1200 上调），"
+            echo "  files/etc/ts-mss.nft 的 MSS 钳制同步是 1340；两个数由上面的断言把关，不能单独改。"
             echo ""
             echo "### WireGuard（依赖随镜像，本体手动装）"
             echo "- 镜像里有 kmod-wireguard + kmod-crypto-lib-chacha20poly1305 / curve25519 + kmod-udptunnel4/6，"
@@ -599,7 +621,7 @@ jobs:
             echo "  真要用（比如做主路由 NAT），先 uci set upnpd.config.external_iface=<接口> 再 enabled=1。"
             echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
-            echo "- AGH 补内核脚本、五个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
+            echo "- AGH 补内核脚本、六个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
             echo "  rc.local、crontabs/root、sysctl.conf、sysctl.d/90-router-tune.conf 全部编进镜像。"
             echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
             echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
@@ -609,6 +631,10 @@ jobs:
             echo "  每次开机都刷一条 Include failed）。它在 99-qca-nss-ecm 之后跑，能压住默认写回。"
             echo "- 2026-12-03 起 files/ 不再带 tailscale-autoapprove.sh（依赖已退役的 socks 1070，"
             echo "  子网路由批准已由云端 ACL 固化）。"
+            echo "- etc/uci-defaults/95-tailscale-net（12-11 新增）：首启补建 network.tailscale 与 firewall"
+            echo "  的 tailscale zone + 双向 forwarding。恢复出厂后「tailscale 连得上但 LAN 全不通」就是缺这段。"
+            echo "- usr/bin/wm.sh（12-11 新增）：5 秒一次采样光猫/AGH/光猫DNS/外网/在线客户端数，"
+            echo "  异常时记 conntrack 与内存并抓 60 个包到 /tmp（保留最近 10 个），cron 5 分钟拉活。"
             echo ""
             echo "### 刷机后还会保留什么、会丢什么"
             echo "- sysupgrade 只搬 /etc 侧：/etc/config、/etc/AdGuardHome.yaml、/etc/tailscale、白名单。"

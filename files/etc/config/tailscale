@@ -11,6 +11,6 @@ config settings 'settings'
 	option runwebclient '0'
 	option nosnat '0'
 	option shields_up '0'
-	option ssh '0'
+	option ssh '1'
 	option disable_magic_dns '0'
 

@@ -74,6 +74,23 @@
 #     子网路由批准已由云端 ACL autoApprovers 固化）。
 #   - 新增 files/etc/uci-defaults/99-zzz-side-router-cleanup：首启摘掉 firewall.qcanssecm
 #     （ECM 限速片段往不存在的 forward_wan 链插规则，每次开机刷一条 Include failed）。
+#
+# 2026-12-11 修订（追平 12-04～12-11 的设备改动）：
+#   - tailscale0 的 MTU 从 1200 上调到 1380；files/etc/ts-mss.nft 的 MSS 同步改成 1340
+#     （MSS = tailscale0 MTU - 40），crontab 里钉 MTU 的那条也改成 1380。
+#   - /etc/config/tailscale 打开 ssh（Tailscale SSH），登录权限由 tailnet ACL 控制。
+#   - 新增 files/usr/bin/wm.sh：网络健康看护 + 异常抓包（原本在 /root/wm.sh，刷机即丢），
+#     crontab 每 5 分钟拉活一次。
+#   - 新增 files/etc/uci-defaults/95-tailscale-net：恢复出厂 / 全新安装时补建
+#     network.tailscale 与 firewall 的 tailscale zone + 双向 forwarding，
+#     否则 tailscale 连得上但 LAN 完全不通（SMB 一直超时就是这个症状）。
+#   - SmartDNS 又装回来了，而且真在 DNS 链路上：AGH :53 的上游现在是
+#     127.0.0.1:6053(smartdns) + [/lan/]127.0.0.1:1745(dnsmasq)。本次把 smartdns 编回固件。
+#   - 新增 IPTV 组播转 HTTP：rtp2httpd 3.16.0 + luci-app-rtp2httpd（湖南电信 IPTV，
+#     m3u 在 /etc/rtp2httpd.d/iptv.m3u，监听 5140）。包在 openwrt 的 video feed 里，
+#     LibWrt 的 feeds.conf.default 已包含该 feed，直接选包即可。
+#   - iperf3 编进固件（设备上一直用来打流测速，以前每次刷机都要重装）。
+#   - 删掉 crontab 里那条 */30 /etc/aghcore_install.sh（内核早装好了，脚本纯空转）。
 
 ##### Target（关键：必须选对机型）#####
 CONFIG_TARGET_qualcommax=y
@@ -162,12 +179,14 @@ CONFIG_NSS_MEM_PROFILE_HIGH=y
 # CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn is not set
 CONFIG_PACKAGE_luci-app-adguardhome-lite=y
 CONFIG_PACKAGE_wget-ssl=y
-# SmartDNS：2026-12-01 用户已在设备上整包卸载（apk del smartdns luci-app-smartdns），
-# 现在 AGH :53 的上游直接是 https://dns.alidns.com + https://doh.pub（+ /lan/ 走 dnsmasq:1745），
-# 不再经过 :15355 的本地递归。固件同步删掉，省 ~3MB。
-# CONFIG_PACKAGE_smartdns is not set
-# CONFIG_PACKAGE_luci-app-smartdns is not set
-# CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn is not set
+# SmartDNS：12-01 卸过一次，12-09 又装回来了，而且这次真在链路上 ——
+# /etc/AdGuardHome.yaml 的 upstream 现在是 127.0.0.1:6053(smartdns)
+# + [/lan/]127.0.0.1:1745(dnsmasq)，smartdns 用 port=6053、
+# auto_set_dnsmasq=0（不抢 dnsmasq 的配置），所以编进固件不会碰 :53。
+# 12-11 核对现网：smartdns 进程在跑、:6053 有监听、uci 里 enabled='1'。
+CONFIG_PACKAGE_smartdns=y
+CONFIG_PACKAGE_luci-app-smartdns=y
+CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y
 
 ##### 主题：Vantage（2026-11-18 用户定稿：argon 直接删掉，默认主题改 Vantage）#####
 # 来源不是 LibWrt 的 feeds，而是 workflow 里追加的外部源：
@@ -268,6 +287,21 @@ CONFIG_PACKAGE_etherwake=y
 CONFIG_PACKAGE_luci-app-cpufreq=y
 CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=y
 CONFIG_PACKAGE_tcpdump=y
+# iperf3：设备上一直用来打流测速（iperf3 + libiperf3 现网都在），每次刷机都要装回来，索性编进去。
+CONFIG_PACKAGE_iperf3=y
+
+##### IPTV 组播转 HTTP：rtp2httpd（2026-12-11 新增）#####
+# 现网实测（12-11，192.168.1.121）：
+#   rtp2httpd 3.16.0-r1 在跑，监听 :5140，S99rtp2httpd 已 enable；
+#   /etc/config/rtp2httpd 指向 external_m3u=file:///etc/rtp2httpd.d/iptv.m3u（5225B，
+#   "湖南长沙电信IPTV"，rtp://239.76.245.x:1234 这一批组播），upstream_interface_multicast=br-lan。
+# 包来源：rtp2httpd 在 openwrt 的 video feed（https://github.com/openwrt/video.git），
+#   LibWrt 的 feeds.conf.default 里有 src-git video，所以直接选包就能编；
+#   luci-app-rtp2httpd 在 luci feed。没编的话每次刷机 /usr/bin/rtp2httpd 都会消失，
+#   连 m3u 里的频道一起失灵（m3u 在 /etc 下，刷机保留，不用管）。
+CONFIG_PACKAGE_rtp2httpd=y
+CONFIG_PACKAGE_luci-app-rtp2httpd=y
+CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-cn=y
 
 ##### UPnP（2026-12-03 用户要求：UPnP IGD + PCP/NAT-PMP 编进固件）#####
 # 现网实测（2026-12-03，192.168.1.121）：
