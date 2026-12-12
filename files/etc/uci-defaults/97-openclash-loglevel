@@ -1,0 +1,12 @@
+#!/bin/sh
+# OpenClash 0.48 的 uci log_level 是 0-4 的序号，但 yml_change.sh 第 409 行
+# 把它原样写进 mihomo 配置（log-level: '1'），而 mihomo v1.19+ 只认
+# silent/error/warning/info/debug —— 校验失败内核直接起不来。
+# 这里固化成合法字符串，刷机后自动修一次。
+[ -f /etc/config/openclash ] || exit 0
+cur="$(uci -q get openclash.config.log_level)"
+case "$cur" in
+	silent|error|warning|info|debug) ;;
+	*) uci set openclash.config.log_level='warning'; uci commit openclash ;;
+esac
+exit 0

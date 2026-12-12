@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fake-IP 与 AGH 缓存共存时，AGH 的 24 小时缓存会把假 IP / 污染结果留住。
+# 压到 300 秒以内，并关掉乐观缓存（optimistic 会让过期记录继续被返回）。
+[ -f /etc/AdGuardHome.yaml ] || exit 0
+sed -i -e 's/^  cache_ttl_max: .*/  cache_ttl_max: 300/' \
+       -e 's/^  cache_optimistic: true/  cache_optimistic: false/' /etc/AdGuardHome.yaml
+exit 0
