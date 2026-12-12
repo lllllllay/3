@@ -20,8 +20,9 @@ jobs:
     # 依赖清单含 libncurses5-dev 等 22.04 专用包，不能贸然切 24.04。
     # 注意：ubuntu-22.04 自 2026-09-17 起进入弃用期，2027-04-17 彻底移除，
     # 期间可能排队变慢；若该标签不可用，需同步改依赖清单后再切换。
-    # 固件不编代理前端（Passwall 已于 2026-12-01 移除；SmartDNS 12-09 重新装回，
-    # 12-11 起随固件编入 —— 它现在是 AGH 的 :6053 上游），编译量还是常规规模。
+    # 代理前端：2026-12-12 起编入 luci-app-openclash（用户要求），连带 ruby 系列
+    # 约 30MB；Passwall / HomeProxy / Nikki 仍不编。SmartDNS 12-11 起编入，
+    # 它现在是 AGH 的 :6053 上游。编译量比之前大一档，但仍在常规规模。
     runs-on: ubuntu-22.04
     timeout-minutes: 350
     steps:
@@ -273,6 +274,7 @@ jobs:
                    CONFIG_PACKAGE_luci-app-wol=y CONFIG_PACKAGE_luci-app-cpufreq=y \
                    CONFIG_PACKAGE_etherwake=y CONFIG_PACKAGE_tcpdump=y CONFIG_PACKAGE_wget-ssl=y \
                    CONFIG_PACKAGE_luci-compat=y CONFIG_PACKAGE_luci-lib-jsonc=y \
+                   CONFIG_PACKAGE_luci-app-openclash=y \
                    CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y \
                    CONFIG_PACKAGE_tailscale=y CONFIG_PACKAGE_luci-app-tailscale-community=y \
                    CONFIG_PACKAGE_luci-i18n-tailscale-community-zh-cn=y \
@@ -332,15 +334,23 @@ jobs:
           else
             echo "OK   镜像不含 xray-core / sing-box / hysteria / geoview / mihomo"
           fi
-          echo "=== 断言 4：不应出现任何代理前端（Passwall/OpenClash/HomeProxy/Nikki）==="
+          echo "=== 断言 4：代理前端只放行 OpenClash（2026-12-12 起编入），其余仍禁止 ==="
           # 2026-12-01 第三次误判：dnsmasq_full_nftset 不是代理前端，它是 dnsmasq-full 的
           # 编译特性开关（把解析结果写进 nftset），选中 dnsmasq-full 后默认就是 y。
           # 它不拉任何代理包，对 AGH/分流场景反而有用，所以不拦、只在下面打一行 NOTE。
-          PROXY=$(grep -E '^CONFIG_PACKAGE_(luci-app-(openclash|homeproxy|nikki|passwall)|ruby|ruby-yaml)=y' .config || true)
+          # 12-12 变更：用户在设备上按三层组网文档装了 OpenClash 并决定编进固件，
+          # 所以 openclash 从"必须不在"改成"必须在"。ruby / ruby-yaml / luci-compat /
+          # unzip 是它的 DEPENDS，会跟着进来，不再当代理前端拦截。
+          PROXY=$(grep -E '^CONFIG_PACKAGE_luci-app-(homeproxy|nikki|passwall)=y' .config || true)
           if [ -n "$PROXY" ]; then
-            echo "::error::以下代理前端被选中，与现网不一致：$PROXY"; exit 1
+            echo "::error::Passwall / HomeProxy / Nikki 被选中，与现网不一致：$PROXY"; exit 1
           else
-            echo "OK   固件不含任何代理前端（openclash / homeproxy / nikki / passwall / ruby）"
+            echo "OK   Passwall / HomeProxy / Nikki 均未选中"
+          fi
+          if grep -qx 'CONFIG_PACKAGE_luci-app-openclash=y' .config; then
+            echo "OK   luci-app-openclash 已选中（12-12 用户要求编入）"
+          else
+            echo "::error::config.seed 写了 luci-app-openclash=y，但 .config 里没有 —— 包名或 feeds 有问题"; exit 1
           fi
           grep -qx 'CONFIG_PACKAGE_dnsmasq_full_nftset=y' .config && \
             echo "NOTE dnsmasq-full 的 nftset 特性已开启（默认 y，属 dnsmasq 自身能力，不是代理）" || true
@@ -494,11 +504,16 @@ jobs:
           echo "=== manifest 复核：关键 kmod / 新编入的包 / 是否混入代理应用 ==="
           grep -iE 'kmod-(tun|inet-diag|netlink-diag|nft-tproxy|nft-socket)|openclash|homeproxy|passwall|smartdns|rtp2httpd|iperf3|sing-box|ruby' "$B"/*.manifest \
             || echo '(manifest 无匹配，请回看上方 MISS 报告)'
-          echo "=== 固件里不应有任何代理前端（Passwall 已于 12-01 卸载；SmartDNS 12-11 起改回编入）==="
-          if grep -E '^(luci-app-(passwall|openclash|homeproxy|nikki)|luci-i18n-passwall[^ ]*|xray-core|sing-box|hysteria|geoview|mihomo) ' "$B"/*.manifest; then
-            echo "::error::固件里出现代理前端/协议核心，与现网不一致，检查 target 默认包集与 config.seed"; exit 1
+          echo "=== 固件里除 OpenClash 外不应有其他代理前端/协议核心（Passwall 12-01 卸载；SmartDNS 12-11 编入）==="
+          if grep -E '^(luci-app-(passwall|homeproxy|nikki)|luci-i18n-passwall[^ ]*|xray-core|sing-box|hysteria|geoview|mihomo) ' "$B"/*.manifest; then
+            echo "::error::固件里出现被禁的代理前端/协议核心，与现网不一致，检查 target 默认包集与 config.seed"; exit 1
           else
-            echo "OK   无 Passwall / OpenClash / HomeProxy / 协议核心"
+            echo "OK   无 Passwall / HomeProxy / Nikki / 协议核心"
+          fi
+          if grep -qE '^luci-app-openclash ' "$B"/*.manifest; then
+            echo "OK   manifest 里有 luci-app-openclash"
+          else
+            echo "::error::manifest 里没有 luci-app-openclash：config.seed 选了但没编进去"; exit 1
           fi
           echo "=== 12-11 新编入的包必须在（SmartDNS 是 AGH 的 :6053 上游，IPTV 与测速同理）==="
           miss_pkg=0
@@ -574,8 +589,9 @@ jobs:
           {
             echo "### 这一版对应设备上的什么状态（2026-12-11 实测）"
             echo "- 固件基线：LibWrt 25.12-SNAPSHOT（现网跑 r0-7c3dc56，内核 6.12.118；本次编的是分支最新，内核 6.12.121）"
-            echo "- 代理：Passwall 已于 12-01 卸载，本镜像不编代理前端；SmartDNS 12-09 装回且是 AGH 的 :6053 上游，12-11 起编入"
-            echo "- DNS：AGH 占 :53 -> 127.0.0.1:6053(smartdns)，/lan/ 走 dnsmasq :1745（localuse=1）"
+            echo "- 代理：OpenClash 12-12 起编入（内核 mihomo 不进镜像，刷完在插件页下一次）；Passwall/HomeProxy/Nikki 仍不编"
+            echo "- DNS：AGH 占 :53 -> SmartDNS 127.0.0.1:6053 -> 国内组 / 国外组(127.0.0.1:7874 Clash fake-ip)"
+            echo "  /lan/ 走 dnsmasq :1745（localuse=1）；AGH 缓存上限 300s（files/etc/uci-defaults/98-agh-cache-ttl）"
             echo "- IPTV：rtp2httpd :5140（湖南电信组播转 HTTP）"
             echo "- 网络：单臂旁路由，lan 192.168.1.121/24 网关 192.168.1.1，"
             echo "  firewall 只有 lan zone + tailscale zone（无 wan zone、无 masq）"
@@ -589,14 +605,16 @@ jobs:
             echo "- 配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
             echo "- 插件面板：LuCI「服务 → AdGuard Home 管理中心」，不需要访问 :3000。"
             echo ""
-            echo "### 代理（本版不含 Passwall）"
-            echo "- Passwall 已于 2026-12-01 在设备上卸载，本镜像不再编它，也不再追加 passwall 的两个 feed。"
-            echo "- SmartDNS：12-09 又装回来了，现在接在 AGH 下游（AGH :53 -> 127.0.0.1:6053），"
-            echo "  12-11 起随固件编入，smartdns / luci-app-smartdns / 中文包都在镜像里。"
-            echo "- 想装回 Passwall：设备上 apk add luci-app-passwall luci-i18n-passwall-zh-cn（现网源有 26.11.23），"
-            echo "  协议核心照旧进「组件更新」自己装。要长期编进固件，把 config.seed 里那段注释恢复即可。"
-            echo "- DNS 链路：客户端 -> AGH :53 -> (dnsmasq :1745 处理 /lan/ + smartdns :6053)。"
-            echo "  不要开透明代理/TUN 抢 :53，会打断这条链路。"
+            echo "### 代理（OpenClash，2026-12-12 起编入）"
+            echo "- luci-app-openclash 0.48.002 在镜像里，连 ruby/luci-compat/unzip 一起；Passwall/HomeProxy/Nikki 仍不编。"
+            echo "- mihomo 内核（57MB）不进镜像：刷完在「服务 → OpenClash → 插件设置 → 版本更新」下一次，"
+            echo "  节点配置在 /etc/openclash/config，sysupgrade 保留，不用重配。"
+            echo "- OpenClash 的「DNS 劫持」必须保持关闭（enable_redirect_dns=0），AGH 才是唯一的 :53。"
+            echo "- DNS 链路：客户端 -> AGH :53 -> smartdns :6053 -> 国内组 / 国外组(127.0.0.1:7874 fake-ip)。"
+            echo "  不要把 Clash 的 DNS 上游写成 127.0.0.1:53 或 :6053，会成环。"
+            echo "- 走 fake-ip + redirect/tproxy，不开 TUN：AX3600 的 NSS 硬件加速会绕过 TUN。"
+            echo "- 已知坑：插件把 uci log_level(0-4) 原样写进 mihomo 配置会校验失败，"
+            echo "  files/etc/uci-defaults/97-openclash-loglevel 已把它固化成 warning。"
             echo ""
             echo "### IPTV（2026-12-11 起编进固件）"
             echo "- rtp2httpd 3.16.0（openwrt video feed）+ luci-app-rtp2httpd + 中文包，监听 :5140。"

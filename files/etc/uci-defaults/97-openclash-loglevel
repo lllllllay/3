@@ -1,12 +1,28 @@
 #!/bin/sh
-# OpenClash 0.48 的 uci log_level 是 0-4 的序号，但 yml_change.sh 第 409 行
-# 把它原样写进 mihomo 配置（log-level: '1'），而 mihomo v1.19+ 只认
-# silent/error/warning/info/debug —— 校验失败内核直接起不来。
-# 这里固化成合法字符串，刷机后自动修一次。
+# OpenClash 刷机后兜底：把几个"必须对"的 uci 项钉死。
+# 背景见 config.seed「代理前端：OpenClash 编进固件」段。
 [ -f /etc/config/openclash ] || exit 0
+
+# 1) log_level：OpenClash 0.48 的 uci 里是 0-4 的序号，但 yml_change.sh 第 409 行
+#    把它原样写进 mihomo 运行配置（log-level: '1'）；mihomo v1.19+ 只认
+#    silent/error/warning/info/debug，校验不过就直接退出（现象：
+#    "Step 6 后 Core Start Failed" + 日志 invalid log-level）。
 cur="$(uci -q get openclash.config.log_level)"
 case "$cur" in
 	silent|error|warning|info|debug) ;;
-	*) uci set openclash.config.log_level='warning'; uci commit openclash ;;
+	*) uci set openclash.config.log_level='warning' ;;
 esac
+
+# 2) DNS 劫持必须关：:53 只能归 AGH，OpenClash 抢了就会打断
+#    客户端 -> AGH -> smartdns -> Clash 7874 这条链路。
+uci -q get openclash.config.enable_redirect_dns >/dev/null && \
+	uci set openclash.config.enable_redirect_dns='0'
+uci -q get openclash.config.redirect_dns >/dev/null && \
+	uci set openclash.config.redirect_dns='0'
+
+# 3) fake-ip + redirect/tproxy，不开 TUN（NSS 硬件加速会绕过 TUN）。
+uci -q get openclash.config.en_mode >/dev/null && \
+	uci set openclash.config.en_mode='fake-ip'
+
+uci commit openclash
 exit 0
