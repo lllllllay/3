@@ -1,0 +1,13 @@
+{
+	"admin/services/openclash": {
+		"title": "OpenClash",
+		"order": 55,
+		"action": {
+			"type": "view",
+			"path": "openclash/panel"
+		},
+		"depends": {
+			"acl": [ "luci-app-openclash" ]
+		}
+	}
+}
