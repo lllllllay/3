@@ -1,7 +1,7 @@
 {
-	"admin/services/openclash": {
+	"admin/services/openclash-panel": {
 		"title": "OpenClash",
-		"order": 55,
+		"order": 45,
 		"action": {
 			"type": "view",
 			"path": "openclash/panel"
