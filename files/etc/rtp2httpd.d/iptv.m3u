@@ -1,0 +1,147 @@
+#EXTM3U name="湖南长沙电信IPTV"
+#EXTINF:-1 group-title="高清",高清-108
+rtp://239.76.245.108:1234
+#EXTINF:-1 group-title="高清",高清-118
+rtp://239.76.245.118:1234
+#EXTINF:-1 group-title="高清",高清-123
+rtp://239.76.245.123:1234
+#EXTINF:-1 group-title="高清",高清-180
+rtp://239.76.245.180:1234
+#EXTINF:-1 group-title="高清",高清-195
+rtp://239.76.245.195:1234
+#EXTINF:-1 group-title="高清",高清-199
+rtp://239.76.245.199:1234
+#EXTINF:-1 group-title="高清",高清-102
+rtp://239.76.246.102:1234
+#EXTINF:-1 group-title="高清",高清-106
+rtp://239.76.246.106:1234
+#EXTINF:-1 group-title="高清",高清-110
+rtp://239.76.246.110:1234
+#EXTINF:-1 group-title="高清",CCTV1高清
+rtp://239.76.246.151:1234
+#EXTINF:-1 group-title="高清",CCTV5高清
+rtp://239.76.246.155:1234
+#EXTINF:-1 group-title="高清",CCTV8高清
+rtp://239.76.246.158:1234
+#EXTINF:-1 group-title="高清",浙江卫视高清
+rtp://239.76.246.182:1234
+#EXTINF:-1 group-title="高清",东方卫视高清
+rtp://239.76.246.186:1234
+#EXTINF:-1 group-title="高清",高清-18
+rtp://239.76.246.18:1234
+#EXTINF:-1 group-title="高清",高清-5
+rtp://239.76.246.5:1234
+#EXTINF:-1 group-title="高清",高清-64
+rtp://239.76.246.64:1234
+#EXTINF:-1 group-title="高清",高清-68
+rtp://239.76.246.68:1234
+#EXTINF:-1 group-title="高清",高清-74
+rtp://239.76.246.74:1234
+#EXTINF:-1 group-title="高清",高清-88
+rtp://239.76.246.88:1234
+#EXTINF:-1 group-title="高清",高清-93
+rtp://239.76.246.93:1234
+#EXTINF:-1 group-title="高清",高清-98
+rtp://239.76.246.98:1234
+#EXTINF:-1 group-title="高清",宁夏卫视
+rtp://239.76.252.107:9000
+#EXTINF:-1 group-title="高清",湖南经视高清
+rtp://239.76.252.116:9000
+#EXTINF:-1 group-title="高清",金鹰卡通高清
+rtp://239.76.252.120:9000
+#EXTINF:-1 group-title="高清",湖南国际高清
+rtp://239.76.252.124:9000
+#EXTINF:-1 group-title="高清",高清-131
+rtp://239.76.252.131:9000
+#EXTINF:-1 group-title="高清",高清-189
+rtp://239.76.252.189:9000
+#EXTINF:-1 group-title="高清",高清-197
+rtp://239.76.252.197:9000
+#EXTINF:-1 group-title="高清",湖南经视HD
+rtp://239.76.253.103:9000
+#EXTINF:-1 group-title="高清",金鹰卡通HD
+rtp://239.76.253.107:9000
+#EXTINF:-1 group-title="高清",高清-134
+rtp://239.76.253.134:9000
+#EXTINF:-1 group-title="高清",高清-151
+rtp://239.76.253.151:9000
+#EXTINF:-1 group-title="高清",高清-152
+rtp://239.76.253.152:9000
+#EXTINF:-1 group-title="高清",高清-156
+rtp://239.76.253.156:9000
+#EXTINF:-1 group-title="高清",高清-159
+rtp://239.76.253.159:9000
+#EXTINF:-1 group-title="高清",高清-182
+rtp://239.76.253.182:9000
+#EXTINF:-1 group-title="高清",快乐垂钓HD
+rtp://239.76.253.5:9000
+#EXTINF:-1 group-title="高清",高清-62
+rtp://239.76.253.62:9000
+#EXTINF:-1 group-title="高清",高清-69
+rtp://239.76.253.69:9000
+#EXTINF:-1 group-title="高清",高清-87
+rtp://239.76.253.87:9000
+#EXTINF:-1 group-title="高清",高清-91
+rtp://239.76.253.91:9000
+#EXTINF:-1 group-title="高清",高清-95
+rtp://239.76.253.95:9000
+#EXTINF:-1 group-title="标清",标清-137
+rtp://239.76.245.137:1234
+#EXTINF:-1 group-title="标清",标清-13
+rtp://239.76.245.13:1234
+#EXTINF:-1 group-title="标清",标清-141
+rtp://239.76.245.141:1234
+#EXTINF:-1 group-title="标清",标清-145
+rtp://239.76.245.145:1234
+#EXTINF:-1 group-title="标清",标清-149
+rtp://239.76.245.149:1234
+#EXTINF:-1 group-title="标清",标清-153
+rtp://239.76.245.153:1234
+#EXTINF:-1 group-title="标清",标清-16
+rtp://239.76.245.16:1234
+#EXTINF:-1 group-title="标清",标清-191
+rtp://239.76.245.191:1234
+#EXTINF:-1 group-title="标清",湖南卫视
+rtp://239.76.245.1:1234
+#EXTINF:-1 group-title="标清",标清-20
+rtp://239.76.245.20:1234
+#EXTINF:-1 group-title="标清",标清-24
+rtp://239.76.245.24:1234
+#EXTINF:-1 group-title="标清",标清-28
+rtp://239.76.245.28:1234
+#EXTINF:-1 group-title="标清",湖南娱乐
+rtp://239.76.245.5:1234
+#EXTINF:-1 group-title="标清",湖南公共
+rtp://239.76.245.9:1234
+#EXTINF:-1 group-title="标清",吉林卫视
+rtp://239.76.252.103:9000
+#EXTINF:-1 group-title="标清",甘肃卫视
+rtp://239.76.252.110:9000
+#EXTINF:-1 group-title="标清",标清-12
+rtp://239.76.252.12:9000
+#EXTINF:-1 group-title="标清",标清-21
+rtp://239.76.252.21:9000
+#EXTINF:-1 group-title="标清",标清-4
+rtp://239.76.252.4:9000
+#EXTINF:-1 group-title="标清",标清-53
+rtp://239.76.252.53:9000
+#EXTINF:-1 group-title="标清",标清-57
+rtp://239.76.252.57:9000
+#EXTINF:-1 group-title="标清",标清-61
+rtp://239.76.252.61:9000
+#EXTINF:-1 group-title="标清",标清-65
+rtp://239.76.252.65:9000
+#EXTINF:-1 group-title="标清",北京卫视
+rtp://239.76.252.84:9000
+#EXTINF:-1 group-title="标清",深圳卫视
+rtp://239.76.252.88:9000
+#EXTINF:-1 group-title="标清",标清-8
+rtp://239.76.252.8:9000
+#EXTINF:-1 group-title="标清",标清-92
+rtp://239.76.252.92:9000
+#EXTINF:-1 group-title="标清",山东卫视
+rtp://239.76.252.95:9000
+#EXTINF:-1 group-title="标清",河南卫视
+rtp://239.76.252.99:9000
+#EXTINF:-1 group-title="标清",标清-76
+rtp://239.76.253.76:9000
