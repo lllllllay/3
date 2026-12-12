@@ -1,0 +1,29 @@
+#!/bin/sh
+# smartdns 监听收紧到回环（2026-12-12）
+#
+# 背景：本机的 DNS 链路是 客户端 -> AGH(53) -> smartdns(127.0.0.1:6053) -> 上游。
+# smartdns 的 init 脚本默认生成 "bind :6053" 与 "bind-tcp :6053"，即监听全部地址，
+# 等于给 LAN 和 tailnet 留了一条绕过 AGH 过滤与统计的窄门（实测 LAN 内可直查 6053）。
+#
+# 做法：init 脚本里 bind 地址由 conf_append_bind 的 ADDR 变量决定（ipv6_server=1 时给
+# "[::]"，否则给空串=全 IPv4），这里改成固定 127.0.0.1。
+# AGH 走 127.0.0.1 不受影响；LAN / tailnet 只能走 53 进 AGH，直连 6053 一律被拒。
+# 幂等：已经打过补丁就直接退出，不重复备份、不重启服务。
+#
+# 注意：apk 升级 smartdns 时会换回官方 init 脚本（生成 .apk-new），而本脚本执行成功
+# 之后会被 uci-defaults 机制删除，不会自动补第二次。届时手工跑一遍同样的 sed 即可。
+
+[ -f /etc/init.d/smartdns ] || exit 0
+grep -q 'ADDR="127.0.0.1"' /etc/init.d/smartdns && exit 0
+
+cp -f /etc/init.d/smartdns /root/smartdns.init.bak 2>/dev/null
+
+sed -i -e 's/^[[:space:]]*ADDR="\[::\]"[[:space:]]*$/\tADDR="127.0.0.1"/' \
+	-e 's/^[[:space:]]*ADDR=""[[:space:]]*$/\tADDR="127.0.0.1"/' \
+	/etc/init.d/smartdns
+
+if grep -q 'ADDR="127.0.0.1"' /etc/init.d/smartdns; then
+	/etc/init.d/smartdns restart >/dev/null 2>&1
+fi
+
+exit 0
