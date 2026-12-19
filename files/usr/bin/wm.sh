@@ -15,7 +15,7 @@ trap 'rm -f "$PIDFILE"' EXIT INT TERM
 [ -f $L ] || : > $L
 while :; do
   T=$(date '+%m-%d %H:%M:%S')
-  ping -c1 -W1 192.168.1.1 >/dev/null 2>&1 && G=ok || G=FAIL
+  ping -c2 -W2 192.168.1.1 >/dev/null 2>&1 && G=ok || G=FAIL
   nslookup www.baidu.com 127.0.0.1 >/dev/null 2>&1 && A=ok || A=FAIL
   nslookup www.baidu.com 192.168.1.1 >/dev/null 2>&1 && B=ok || B=FAIL
   C=$(curl -s -m 4 -o /dev/null -w '%{http_code}' http://connect.rom.miui.com/generate_204 2>/dev/null)

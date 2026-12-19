@@ -45,6 +45,18 @@ start_service() {
   procd_set_param stderr "$std_err"
 
   procd_close_instance
+
+  # tailscale0 由 tailscaled 启动后创建；接口默认 MTU 1280，而 ts-mss.nft 钳的是
+  # 1340（=1380-40），MTU 回退会让大包在隧道里被静默丢弃。等接口起来后钉 1380。
+  (
+    i=0
+    while [ "$i" -lt 30 ]; do
+      [ -d /sys/class/net/tailscale0 ] && break
+      sleep 1
+      i=$((i+1))
+    done
+    [ -d /sys/class/net/tailscale0 ] && ip link set tailscale0 mtu 1380
+  ) &
 }
 
 stop_service() {

@@ -2,7 +2,7 @@
 [ -x /etc/aghcore_install.sh ] && (/etc/aghcore_install.sh >/dev/null 2>&1 &)
 ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off >/dev/null 2>&1
 
-# tailscale0 的 MTU 是 1200，转发链必须钳 MSS，否则经隧道访问 LAN 时大包被静默丢弃
+# tailscale0 的 MTU 是 1380，转发链必须钳 MSS（1340），否则经隧道访问 LAN 时大包被静默丢弃
 # （表现：TCP 能握手，一传数据就卡死 / SMB 报 Input/output error）
 nft -f /etc/ts-mss.nft 2>/dev/null
 

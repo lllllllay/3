@@ -1,0 +1,20 @@
+#!/bin/sh
+# dnsmasq 关掉 resolv-file 上游同步（2026-12-19）
+#
+# 背景：dnsmasq(:1745) 默认 noresolv=0，从 resolv-file（/tmp/resolv.conf.d/resolv.conf.auto）
+# 读上游；旁路由模式下 network.lan.dns='127.0.0.1'，该文件写的 nameserver 就是 127.0.0.1，
+# 而 127.0.0.1:53 是 AGH；AGH 的 upstream 又把 [/lan/] 派回 :1745，形成 AGH<->dnsmasq 环形
+# 上游，私网/PTR 与部分查询互相等死（7 天 93 条 1745 超时）。
+#
+# 做法：noresolv=1 后 dnsmasq 不再读 resolv-file，本地 leases/hosts 照常应答；外部查询由
+# AGH 上游 6053(smartdns) 承担，dnsmasq 不再需要公网上游。幂等：已设置就直接退出。
+
+[ -f /etc/config/dhcp ] || exit 0
+[ "$(uci -q get dhcp.@dnsmasq[0].noresolv)" = "1" ] && exit 0
+
+uci set dhcp.@dnsmasq[0].noresolv='1'
+uci delete dhcp.@dnsmasq[0].resolvfile
+uci commit dhcp
+/etc/init.d/dnsmasq restart >/dev/null 2>&1
+
+exit 0
