@@ -10,4 +10,7 @@ nft -f /etc/ts-mss.nft 2>/dev/null
 # 云端 ACL 的 autoApprovers 会自动批准 192.168.1.0/24，不用去后台手点。
 (sleep 8; tailscale set --advertise-routes=192.168.1.0/24 >/dev/null 2>&1) &
 
+# SideStore 回环：tailnet 10.7.0.1 的高位端口转发到 LAN 上的 iOS 设备 192.168.1.133
+/etc/sidestore-loopback.sh
+
 exit 0

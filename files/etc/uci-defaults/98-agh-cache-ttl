@@ -1,7 +1,11 @@
 #!/bin/sh
-# AGH 的 24 小时缓存会把污染结果 / 过期记录留住；压到 300 秒以内，
-# 并关掉乐观缓存（optimistic 会让过期记录继续被返回）。
-[ -f /etc/AdGuardHome.yaml ] || exit 0
-sed -i -e 's/^  cache_ttl_max: .*/  cache_ttl_max: 300/' \
-       -e 's/^  cache_optimistic: true/  cache_optimistic: false/' /etc/AdGuardHome.yaml
+# DNS 缓存以插件 UCI 为单一事实源：apply_settings 启动时按 UCI 重写 YAML，
+# 直接 sed YAML 会被覆盖，因此这里只校正 UCI 目标值。
+# TTL 上限 3600s；关闭乐观缓存（optimistic 会把过期记录继续返回给客户端）。
+[ -f /etc/config/adguardhome_lite ] || exit 0
+
+uci -q set adguardhome_lite.main.cache_ttl_max='3600'
+uci -q set adguardhome_lite.main.cache_optimistic='0'
+uci -q commit adguardhome_lite
+
 exit 0
