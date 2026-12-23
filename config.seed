@@ -466,3 +466,23 @@ CONFIG_PACKAGE_kmod-tcp-bbr=y
 #     看护静默；ts_monitor.sh 对端改指当前在线节点 win-cr34oegtbv1 的 tailscale IP
 #     100.104.250.92（关 MagicDNS 后不用名字解析）。两个脚本已补进 sysupgrade.conf。
 
+##### 2026-12-23 旁路由第三轮诊断：files/ 固化项 #####
+# 高优先级（设备已改，下列 files/ 随刷机落地，uci-defaults 开机兜底防漂移）：
+#   - Tailscale 子网路由：AdvertiseRoutes 存 tailscaled state，全新安装 / state 被清会丢。
+#     config advertise_routes='192.168.1.0/24'，init.d/tailscale 在 ready 后兜底
+#     tailscale set --advertise-routes（与 MagicDNS 关闭同款后台兜底段），外出节点经本机
+#     回连 LAN 网段（SMB / 内网设备）。
+#   - lan zone 关 masquerade：单臂旁路由同网段转发无需 NAT，开 masq 让全量流量在本机成
+#     瓶颈；98d-side-router-tuning 按 name=lan 兜底 masq=0（tailscale zone 自身的 TS
+#     NAT 由 tailscaled 维护，不在此列）。
+#   - smartdns rr_ttl_min=120（原 600 换 IP 慢、首查慢）；AGH 乐观缓存开回，过期记录
+#     短暂兜底（98-agh-cache-ttl）。
+# 看护冗余 / overlay 磨损：
+#   - MTU 1380 只留 init.d/tailscale 后台兜底，删掉 */3 cron 重复写；wm.sh 日志改
+#     /tmp 内存盘（原 /root/wm.log 每 5 秒写 overlay 磨损），PIDFILE 仍在 /root 供 cron
+#     拉活；重启后看护日志清空。
+#   - br-lan 关 multicast_querier：旁路由不当 IGMP/MLD 查询器，避免与主路由 / FTTR 竞争。
+# 未拍板、保留现状：无线 160MHz / 信道 36（涉 DFS 与环境）；备份 tar 含密钥待加密；
+# iperf3 / libiperf3 测试残留、kmod-wireguard（seed 编入）暂不卸载；dhcp speed 域名仍指
+# 旧 v6 前缀（动态 RA，写死会再失效）。
+

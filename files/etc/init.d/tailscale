@@ -21,6 +21,7 @@ start_service() {
   config_get state_file "settings" state_file /etc/tailscale/tailscaled.state
   config_get fw_mode "settings" fw_mode nftables
   config_get_bool disable_magic_dns "settings" disable_magic_dns 0
+  config_get routes "settings" advertise_routes ""
 
   /usr/sbin/tailscaled --cleanup
 
@@ -72,6 +73,21 @@ start_service() {
         i=$((i+1))
       done
       tailscale set --accept-dns=false 2>/dev/null
+    ) &
+  fi
+
+  # 通告子网路由：本机作为旁路由，需要把 LAN 网段（192.168.1.0/24）通告给 tailnet，
+  # 外出节点才能经本机回连 SMB / 内网设备。AdvertiseRoutes 存 tailscaled state，全新
+  # 安装 / state 被清后会丢，这里按 UCI advertise_routes 在 ready 后兜底 set 一次。
+  if [ -n "$routes" ]; then
+    (
+      i=0
+      while [ "$i" -lt 60 ]; do
+        tailscale status >/dev/null 2>&1 && break
+        sleep 2
+        i=$((i+1))
+      done
+      tailscale set --advertise-routes="$routes" 2>/dev/null
     ) &
   fi
 }

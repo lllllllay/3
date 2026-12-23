@@ -1,0 +1,59 @@
+#!/bin/sh
+# 旁路由网络取向固化（2026-12-23 第三轮诊断）
+#
+# 以下三项只活在设备 overlay，全新刷机 / 恢复出厂会漂移，这里按既定取向幂等纠偏：
+#
+# 1) lan zone 关 masquerade：本机是单臂旁路由，与主路由同网段，客户端默认网关走主路由
+#    （.1），本机只做 DNS / 代理 / Tailscale 出口。同网段转发不需要 NAT，开着 masq 反而
+#    让全量流量在本机成瓶颈；tailscale zone 自身的 TS NAT 由 tailscaled 维护，不在此列。
+#
+# 2) smartdns rr_ttl_min=120：下限 TTL 600 时换 IP 慢、首查慢；降到 120，配合 AGH 乐观
+#    缓存（见 98-agh-cache-ttl），过期记录由 AGH 短暂兜底。
+#
+# 3) br-lan 关 multicast_querier：旁路由不应充当 IGMP/MLD 查询器，避免与主路由 / FTTR
+#    查询器冲突（自 MAC 回灌、查询器竞争的怀疑来源）。
+
+CHANGED=0
+
+# 1) firewall lan zone 关 masq（按 name 匹配，匿名段顺序无关）
+i=0
+while [ -n "$(uci -q get firewall.@zone[$i].name)" ]; do
+	if [ "$(uci -q get firewall.@zone[$i].name)" = "lan" ]; then
+		[ "$(uci -q get firewall.@zone[$i].masq)" != "0" ] && {
+			uci -q set firewall.@zone[$i].masq=0
+			CHANGED=1
+			echo "ucidefault: lan zone masq=0"
+		}
+	fi
+	i=$((i+1))
+done
+
+# 2) smartdns 下限 TTL 120
+if [ -n "$(uci -q get smartdns.@smartdns[0].rr_ttl_min)" ]; then
+	if [ "$(uci -q get smartdns.@smartdns[0].rr_ttl_min)" != "120" ]; then
+		uci -q set smartdns.@smartdns[0].rr_ttl_min=120
+		CHANGED=1
+		echo "ucidefault: smartdns rr_ttl_min=120"
+	fi
+fi
+
+# 3) br-lan 关 IGMP/MLD querier
+i=0
+while [ -n "$(uci -q get network.@device[$i].name)" ]; do
+	if [ "$(uci -q get network.@device[$i].name)" = "br-lan" ]; then
+		[ "$(uci -q get network.@device[$i].multicast_querier)" != "0" ] && {
+			uci -q set network.@device[$i].multicast_querier=0
+			CHANGED=1
+			echo "ucidefault: br-lan multicast_querier=0"
+		}
+	fi
+	i=$((i+1))
+done
+
+[ "$CHANGED" = "1" ] && {
+	uci commit firewall
+	uci commit smartdns
+	uci commit network
+}
+
+exit 0
