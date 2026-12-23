@@ -4,7 +4,7 @@
 # 每 5 秒采一次：到光猫的连通性、AGH(:53) 解析、光猫 DNS 解析、外网可达性、在线客户端数。
 # 外网探测走多个国内端点任一可达即判通，避免单一 204 端点偶发超时误报；
 # 连续 3 次（约 15 秒）整体异常才抓包，单次抖动只记日志不取证。
-# 日志超过 200KB 就不再追加（防止写满 overlay）；pcap 最多留 10 个。
+# 日志按行轮转：超过 3050 行只留尾部 3000 行，避免写满 overlay；pcap 最多留 10 个。
 #
 # 为什么不用 procd：它只是观察者，自己崩了不该拖累系统，交给 cron 每 5 分钟拉活即可。
 # 原来放在 /root（刷机会丢），现在随固件走。
@@ -41,7 +41,7 @@ while :; do
 
   if [ "$G$A$B" = "okokok" ] && [ "$N" = "ok" ]; then
     BAD=0
-    [ $(wc -c < $L) -lt 200000 ] && echo "$T gw=$G agh=$A gwdns=$B net=$N sta=$R" >> $L
+    echo "$T gw=$G agh=$A gwdns=$B net=$N sta=$R" >> $L
   else
     BAD=$((BAD+1))
     echo "$T gw=$G agh=$A gwdns=$B net=$N sta=$R bad=$BAD | ct=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null) mem=$(free -m | awk '/Mem:/{print $3}')M" >> $L
@@ -51,6 +51,11 @@ while :; do
       tcpdump -i br-lan -c 60 -w /tmp/out_$TS.pcap 2>/dev/null &
       ls -t /tmp/out_*.pcap 2>/dev/null | tail -n +11 | while read -r f; do rm -f "$f"; done
     fi
+  fi
+
+  # 日志轮转：超过 3050 行只留尾部 3000 行（/root 在 overlay，避免无限增长）
+  if [ "$(wc -l < "$L")" -gt 3050 ]; then
+    tail -n 3000 "$L" > "$L.new" && mv "$L.new" "$L"
   fi
   sleep 5
 done

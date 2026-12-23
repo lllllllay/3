@@ -1,0 +1,20 @@
+#!/bin/sh
+# 禁用跨源 apk distfeeds（2026-12-23）
+#
+# 固件内置 distfeeds.list 指向上游 ImmortalWrt 25.12-SNAPSHOT 分发镜像，与本机
+# LibWrt 构建产物不同源；跨源 apk upgrade 会把 base-files / kmod 升到 ABI 不
+# 匹配的版本，可能拖垮内核与驱动。旁路由已定型，不再经 apk 装包/升级，开机把
+# 该源移到 /root 备份；需要临时装包时再挂回 repositories.d 即可。自定义
+# customfeeds.list 保留不动。
+f=/etc/apk/repositories.d/distfeeds.list
+[ -f "$f" ] || exit 0
+
+case "$f" in
+    */repositories.d/*) ;;
+    *) exit 0 ;;
+esac
+
+mv "$f" /root/distfeeds.list.disabled-1223
+echo "ucidefault: 已禁用跨源 apk distfeeds.list（备份在 /root）"
+
+exit 0

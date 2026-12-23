@@ -1,0 +1,24 @@
+#!/bin/sh
+# 旁路由 v6 DNS 劫持规则方向兜底（2026-12-23）
+#
+# 上游 adguardhome-lite 的 dns_mode.sh 生成 v6 重定向规则时，用「IPv6 默认路由
+# 出接口」当 WAN 排除：主路由场景正确；但纯旁路由没有 WAN 口，v4/v6 默认路由
+# 都经 br-lan 到主路由，br-lan 被误判成 WAN，v6 规则变成 iifname != br-lan，
+# LAN 口进来的 v6 DNS 反而被放行、绕过 AGH 过滤。
+#
+# 仓库 files 已带修补版 dns_mode.sh（含 _v6= 分支）；若 apk 升级 / 插件更新把
+# 脚本还原成上游版（缺补丁标记），开机这里用固件只读根里的修补副本覆盖回去。
+PLUG=/usr/share/adguardhome-lite/dns_mode.sh
+ROM=/rom/usr/share/adguardhome-lite/dns_mode.sh
+
+[ -f "$PLUG" ] || exit 0
+grep -q '_v6=' "$PLUG" 2>/dev/null && exit 0
+
+if [ -f "$ROM" ] && grep -q '_v6=' "$ROM" 2>/dev/null; then
+    cp -f "$ROM" "$PLUG"
+    chmod 755 "$PLUG"
+    chown root:root "$PLUG"
+    echo "ucidefault: 已用修补版覆盖被还原的 dns_mode.sh（v6 DNS 劫持方向）"
+fi
+
+exit 0

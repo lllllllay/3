@@ -1,0 +1,14 @@
+#!/bin/sh
+# 移除失效的 uhttpd HTTPS 监听（2026-12-23）
+#
+# uhttpd 配了 listen_https :443，但固件不带 /etc/uhttpd.crt 与 .key，443 实际
+# 起不来，LuCI 只在 :80 明文暴露。旁路由 LAN 管理不另签证书，这里删掉失效的
+# 443 监听项，避免「配了 HTTPS 却无证书」的误导；以后要加密管理再生成自签
+# 证书并启用。cert/key 路径项保留无害（无 HTTPS 监听时不会读取）。
+[ -n "$(uci -q get uhttpd.main.listen_https)" ] || exit 0
+
+uci -q delete uhttpd.main.listen_https
+uci commit uhttpd
+echo "ucidefault: 已删除 uhttpd 失效的 443 HTTPS 监听"
+
+exit 0

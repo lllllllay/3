@@ -12,5 +12,5 @@ config settings 'settings'
 	option nosnat '0'
 	option shields_up '0'
 	option ssh '1'
-	option disable_magic_dns '0'
+	option disable_magic_dns '1'
 

@@ -1,7 +1,6 @@
 config instance
 	option enabled '1'
-	list listen '0.0.0.0:5140'
-	list listen '[::]:5140'
+	list listen '192.168.1.121:5140'
 	option maxclients '40'
 	option external_m3u 'file:///etc/rtp2httpd.d/combined.m3u'
 	option external_m3u_update_interval '0'

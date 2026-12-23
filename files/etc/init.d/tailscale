@@ -20,6 +20,7 @@ start_service() {
   config_get port "settings" port 41641
   config_get state_file "settings" state_file /etc/tailscale/tailscaled.state
   config_get fw_mode "settings" fw_mode nftables
+  config_get_bool disable_magic_dns "settings" disable_magic_dns 0
 
   /usr/sbin/tailscaled --cleanup
 
@@ -57,6 +58,22 @@ start_service() {
     done
     [ -d /sys/class/net/tailscale0 ] && ip link set tailscale0 mtu 1380
   ) &
+
+  # 关闭 MagicDNS / CorpDNS：默认 tailscaled 会把 /etc/resolv.conf 改成
+  # 100.100.100.100（Tailscale 内置 DNS），本机自身解析就绕过了本机 AGH:53。
+  # 开关存在 tailscaled state；全新安装 / state 被清后重登默认会再开，这里按 UCI
+  # disable_magic_dns 在 tailscaled ready 后兜底关一次。
+  if [ "$disable_magic_dns" = "1" ]; then
+    (
+      i=0
+      while [ "$i" -lt 60 ]; do
+        tailscale status >/dev/null 2>&1 && break
+        sleep 2
+        i=$((i+1))
+      done
+      tailscale set --accept-dns=false 2>/dev/null
+    ) &
+  fi
 }
 
 stop_service() {
