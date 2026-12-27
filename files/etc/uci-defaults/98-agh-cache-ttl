@@ -2,10 +2,12 @@
 # DNS 缓存以插件 UCI 为单一事实源：apply_settings 启动时按 UCI 重写 YAML，
 # 直接 sed YAML 会被覆盖，因此这里只校正 UCI 目标值。
 # TTL 上限 3600s；2026-12-23 起开回乐观缓存（过期记录短暂兜底，首查更快）。
+# 2026-12-27：管理面只绑回环，LAN / tailnet 不能直连 13800。
 [ -f /etc/config/adguardhome_lite ] || exit 0
 
 uci -q set adguardhome_lite.main.cache_ttl_max='3600'
 uci -q set adguardhome_lite.main.cache_optimistic='1'
+uci -q set adguardhome_lite.main.webaddr='127.0.0.1'
 uci -q commit adguardhome_lite
 
 exit 0

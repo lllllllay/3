@@ -1,0 +1,24 @@
+# 旁路由 IPv6 防火墙（2026-12-27 从设备 overlay 固化）
+# 思路：入站只放行回环/链路本地/已建立/tailscale 41641/icmpv6/本前缀到 53，
+# 拒绝 6053 直连（避免绕过 AGH），其余 v6 入站一律丢弃；forward 只放行链路本地与回程。
+# 注意：第 8 行的 240e:385:fa8:9600::/64 是当时的运营商前缀，换前缀/换运营商后要同步改。
+table inet v6guard {
+ chain input {
+  type filter hook input priority -10; policy accept;
+  iifname "lo" accept
+  ip6 saddr fe80::/10 accept
+  ct state established,related accept
+  meta nfproto ipv6 udp dport 41641 accept
+  ip6 saddr 240e:385:fa8:9600::/64 meta l4proto { tcp, udp } th dport 53 accept
+  ip6 nexthdr icmpv6 accept
+  meta l4proto { tcp, udp } th dport 6053 drop
+  meta nfproto ipv6 drop
+ }
+ chain forward {
+  type filter hook forward priority -10; policy accept;
+  ip6 saddr fe80::/10 accept
+  ct state established,related accept
+  meta nfproto ipv6 udp dport 41641 accept
+  ip6 nexthdr icmpv6 accept
+ }
+}
