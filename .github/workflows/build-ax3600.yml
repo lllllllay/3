@@ -78,7 +78,7 @@ jobs:
           #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 MTU 1380 -> MSS 1340）
           #   etc/uci-defaults/95-tailscale-net  首启兜底 network.tailscale + firewall zone/forwarding
           #   etc/rc.local                  GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
-          #   etc/crontabs/root             看护、备份、tailscale0 MTU、tailscale 监控的定时任务
+          #   etc/crontabs/root             看护、备份、tailscale 监控、wm.sh 保活的定时任务
           #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
           # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
           # 白名单一丢就全没（11-28 那次刷机后 /www/cgi-bin/flashnow 就是这么消失的）。
@@ -116,11 +116,8 @@ jobs:
           for pat in 'table inet ts_mss' 'iifname "tailscale0" tcp flags syn' 'oifname "tailscale0" tcp flags syn' 'maxseg size set 1340'; do
             grep -qF "$pat" "$MSS" && echo "OK   ts-mss.nft: $pat" || { echo "::error::ts-mss.nft 缺 $pat"; exit 1; }
           done
-          # MTU 与 MSS 必须成对：钉 MTU 的任务写 1380，MSS 就得是 1340，改一个忘一个就会撞黑洞
+          # MTU 1380 由 init.d/tailscale 后台兜底，crontab 不再重复写定时任务
           CRONF="$GITHUB_WORKSPACE/libwrt/files/etc/crontabs/root"
-          grep -qF 'set tailscale0 mtu 1380' "$CRONF" \
-            && echo "OK   crontabs/root: tailscale0 mtu 1380" \
-            || { echo "::error::crontabs/root 里的 tailscale0 MTU 不是 1380"; exit 1; }
           grep -qF '/usr/bin/wm.sh' "$CRONF" \
             && echo "OK   crontabs/root: wm.sh 保活" \
             || { echo "::error::crontabs/root 缺 wm.sh 保活任务"; exit 1; }
@@ -560,8 +557,7 @@ jobs:
             echo "  tcp_mtu_probing=1 / slow_start_after_idle=0 / somaxconn=1024"
             echo "  （/etc/sysctl.d 不在 sysupgrade 备份内，所以必须编进镜像）"
             echo "- /etc/rc.local：ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off"
-            echo "- /etc/crontabs/root：AGH 看护 10min、IPv6 补路由 5min、网关钉 MAC 10min、"
-            echo "  tailscale0 MTU 钉 1380（3min）、tailscale 监控 1min、看门狗 2min、wm.sh 保活 5min、"
+            echo "- /etc/crontabs/root：AGH 看护 10min、tailscale 监控 1min、wm.sh 保活 5min、"
             echo "  每周日 04:00 配置备份"
             echo ""
             echo "### 1G 内存（本机硬件已改 1G）"
@@ -578,7 +574,7 @@ jobs:
             echo "  保留配置刷机不需要重新认证；带 -n 刷机则需要重新登录。"
             echo "- 子网路由的批准写死在云端 ACL（autoApprovers.routes），一次生效永久有效，"
             echo "  所以 tailscale-autoapprove.sh 那个走 socks 1070 的脚本已于 2026-12-03 从 files/ 移除。"
-            echo "- /etc/crontabs/root 里每 3 分钟把 tailscale0 的 MTU 钉到 1380（12-11 从 1200 上调），"
+            echo "- tailscale0 MTU 1380 由 init.d/tailscale 后台兜底（不再写 crontab 定时任务），"
             echo "  files/etc/ts-mss.nft 的 MSS 钳制同步是 1340；两个数由上面的断言把关，不能单独改。"
             echo ""
             echo "### WireGuard（依赖随镜像，本体手动装）"
