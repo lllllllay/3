@@ -10,6 +10,11 @@ uci -q set adguardhome_lite.main.cache_ttl_max='3600'
 uci -q set adguardhome_lite.main.cache_optimistic='1'
 uci -q set adguardhome_lite.main.webaddr='0.0.0.0'
 uci -q set adguardhome_lite.main.webport='3000'
+# 上游固定走 SmartDNS:6053（自定义归属，避免被 auto 判定回退到 dnsmasq:1745）
+uci -q set adguardhome_lite.main.upstream_source='custom'
+uci -q set adguardhome_lite.main.upstream_custom='127.0.0.1:6053'
+# 内网 PTR 指回 dnsmasq:1745（文档组网）；auto_ptr 记录归属，避免被当自定义值锁死
+uci -q set adguardhome_lite.main.auto_ptr='127.0.0.1:1745'
 uci -q commit adguardhome_lite
 
 exit 0
