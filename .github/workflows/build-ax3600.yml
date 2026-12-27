@@ -72,12 +72,10 @@ jobs:
           # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（装完所有包之后），
           # 所以这里放的都是"设备上手工改过、且必须跟固件一致"的文件：
           #   etc/aghcore_install.sh        AGH 内核补装（跟随 uci 的 beta/stable 通道）
-          #   usr/bin/{agh_watchdog,auto_backup,ipv6_gw_pin,ipv6_rs_trigger}.sh
+          #   usr/bin/{agh_watchdog,auto_backup,ts_monitor,wm}.sh   看护 / 备份 / tailscale 监控 / 网络抓包
           #   etc/uci-defaults/99-zzz-side-router-cleanup   首启摘掉无用的 ECM 限速 include
           #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
           #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
-          #   usr/bin/{ts_monitor,ts_watchdog}.sh   tailscale 掉线取证 + 端点卡死自愈
-          #   usr/bin/wm.sh                 网络健康看护 + 异常抓包（原 /root/wm.sh）
           #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 MTU 1380 -> MSS 1340）
           #   etc/uci-defaults/95-tailscale-net  首启兜底 network.tailscale + firewall zone/forwarding
           #   etc/rc.local                  开机补 AGH 内核 + GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
