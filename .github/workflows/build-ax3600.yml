@@ -71,14 +71,13 @@ jobs:
         run: |
           # OpenWrt 会把 $(TOPDIR)/files 整体覆盖到 rootfs（装完所有包之后），
           # 所以这里放的都是"设备上手工改过、且必须跟固件一致"的文件：
-          #   etc/aghcore_install.sh        AGH 内核补装（跟随 uci 的 beta/stable 通道）
           #   usr/bin/{agh_watchdog,auto_backup,ts_monitor,wm}.sh   看护 / 备份 / tailscale 监控 / 网络抓包
           #   etc/uci-defaults/99-zzz-side-router-cleanup   首启摘掉无用的 ECM 限速 include
           #   www/cgi-bin/flashnow          网页刷机绕过 ubus 30 秒超时
           #   etc/config/tailscale + etc/init.d/tailscale   内核模式 tailscale
           #   etc/ts-mss.nft                转发链 MSS 钳制（tailscale0 MTU 1380 -> MSS 1340）
           #   etc/uci-defaults/95-tailscale-net  首启兜底 network.tailscale + firewall zone/forwarding
-          #   etc/rc.local                  开机补 AGH 内核 + GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
+          #   etc/rc.local                  GRO/UDP 优化 + 挂 MSS 表 + 广播子网路由
           #   etc/crontabs/root             看护、备份、tailscale0 MTU、tailscale 监控的定时任务
           #   etc/sysctl.conf + etc/sysctl.d/90-router-tune.conf   BBR 与网络收发调优
           # 这些以前只存在于设备 overlay，靠 /etc/sysupgrade.conf 白名单跨刷机活着；
@@ -92,7 +91,7 @@ jobs:
           echo "=== files/ 落位与权限（脚本/CGI 必须是 0755，否则刷进固件也跑不起来）==="
           find "$GITHUB_WORKSPACE/libwrt/files" -type f -printf '%M %10s %p\n' | sort -k3
           bad=0
-          for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+          for f in files/etc/rc.local files/etc/init.d/tailscale \
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
@@ -101,7 +100,7 @@ jobs:
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
           [ "$bad" -eq 0 ] || exit 1
-          for f in files/etc/aghcore_install.sh files/etc/rc.local files/etc/init.d/tailscale \
+          for f in files/etc/rc.local files/etc/init.d/tailscale \
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
@@ -396,7 +395,7 @@ jobs:
       # 2026-11-19 用户决定：低 ACK 踢人保持默认行为，固件里不预置任何 wireless 覆盖。
 
       # AdGuardHome 内核：2026-11-23 起【不再预置】二进制，镜像只带 lite 插件本体，
-      # 内核由 /etc/aghcore_install.sh（已编进 files/）在开机时补装（跟随 beta 通道）。
+      # 内核由用户刷机后在插件页面手动安装（不再随固件带自动补装脚本）。
 
       - name: 预下载源码包
         working-directory: libwrt
@@ -546,9 +545,8 @@ jobs:
             echo ""
             echo "### AdGuardHome（由 luci-app-adguardhome-lite 独家接管，镜像不带内核）"
             echo "- 镜像里只有插件本体（luci-app-adguardhome-lite），【没有】AGH 二进制。"
-            echo "- 内核由 /etc/aghcore_install.sh（已编进 files/）开机补装，按 uci 的 beta 通道取"
-            echo "  v1.1.0-b.1（现网同款），落在 /usr/bin/AdGuardHome/AdGuardHome；下载失败会自挂"
-            echo "  cron 每 5 分钟重试。插件页面也能随时换内核。"
+            echo "- 内核不随固件预置：刷机后在 LuCI「服务 → AdGuard Home 管理中心」页面手动安装内核，"
+            echo "  落在 /usr/bin/AdGuardHome/AdGuardHome；插件页面也可随时换内核版本。"
             echo "- 配置在 /etc/config/adguardhome_lite + /etc/AdGuardHome.yaml（都在 /etc，刷机保留）。"
             echo "- 插件面板：LuCI「服务 → AdGuard Home 管理中心」，不需要访问 :3000。"
             echo ""
@@ -561,7 +559,7 @@ jobs:
             echo "- /etc/sysctl.d/90-router-tune.conf：rmem 4MB / wmem 1MB / tcp_fastopen=3 /"
             echo "  tcp_mtu_probing=1 / slow_start_after_idle=0 / somaxconn=1024"
             echo "  （/etc/sysctl.d 不在 sysupgrade 备份内，所以必须编进镜像）"
-            echo "- /etc/rc.local：开机补 AGH 内核 + ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off"
+            echo "- /etc/rc.local：ethtool -K br-lan rx-udp-gro-forwarding on rx-gro-list off"
             echo "- /etc/crontabs/root：AGH 看护 10min、IPv6 补路由 5min、网关钉 MAC 10min、"
             echo "  tailscale0 MTU 钉 1380（3min）、tailscale 监控 1min、看门狗 2min、wm.sh 保活 5min、"
             echo "  每周日 04:00 配置备份"
@@ -592,7 +590,7 @@ jobs:
             echo "- 装完确认：\`lsmod | grep wireguard\`、\`wg --version\`；LuCI 里「网络 → 接口 → 添加 → WireGuard VPN」。"
             echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
-            echo "- AGH 补内核脚本、六个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"
+            echo "- 四个 /usr/bin 看护/监控脚本、flashnow CGI、tailscale config+init、"
             echo "  rc.local、crontabs/root、sysctl.conf、sysctl.d/90-router-tune.conf 全部编进镜像。"
             echo "- /www/cgi-bin/flashnow：网页刷机入口（http://<路由器>/cgi-bin/flashnow），"
             echo "  后台跑 sysupgrade，避开 LuCI 的 ubus 约 30 秒超时；?dry=1 只校验不刷。"
