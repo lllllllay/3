@@ -152,19 +152,9 @@ jobs:
           grep -E '^src-git' feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-          # rtp2httpd（IPTV 组播转 HTTP，2026-12-11 起编入）：
-          # 优先用默认 feeds（openwrt/video 或 luci 里可能已经带），找不到就按上游文档
-          # 把 stackia/rtp2httpd 当独立 feed 追加进来 —— 那个仓库根目录就是包目录，
-          # 同时提供 rtp2httpd 与 luci-app-rtp2httpd，能保证一定有包可编。
-          if ! find feeds package -maxdepth 8 -type d -name rtp2httpd -print -quit 2>/dev/null | grep -q .; then
-            echo "rtp2httpd 不在默认 feeds，追加 stackia/rtp2httpd"
-            echo 'src-git rtp2httpd https://github.com/stackia/rtp2httpd.git' >> feeds.conf.default
-            ./scripts/feeds update -a
-            ./scripts/feeds install -a
-          fi
-          echo "=== 关键包落位检查（Vantage / tailscale / SmartDNS / IPTV / 测速）==="
+          echo "=== 关键包落位检查（Vantage / tailscale / SmartDNS / 测速）==="
           for p in luci-theme-vantage luci-app-vantage luci-app-tailscale-community tailscale \
-                   smartdns luci-app-smartdns rtp2httpd luci-app-rtp2httpd iperf3; do
+                   smartdns luci-app-smartdns iperf3; do
             hit=$(find feeds package -maxdepth 8 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "::error::$p 未安装到 package/feeds，编不进固件"; exit 1; fi
           done
@@ -200,7 +190,7 @@ jobs:
           echo "=== 固件必编包（缺一个就终止）==="
           miss=0
           for p in luci-theme-vantage luci-app-vantage luci-app-adguardhome-lite \
-                   tailscale luci-app-tailscale-community luci-app-upnp miniupnpd; do
+                   tailscale luci-app-tailscale-community; do
             hit=$(find feeds package -maxdepth 6 -type d -name "$p" -print -quit 2>/dev/null)
             if [ -n "$hit" ]; then echo "OK   $p -> $hit"; else echo "MISS $p"; miss=1; fi
           done
@@ -222,8 +212,7 @@ jobs:
           echo "            luci-app-cpufreq / luci-app-wol / tcpdump / etherwake / dnsmasq-full"
           echo "  现网已卸：luci-app-passwall / luci-i18n-passwall /"
           echo "            chinadns-ng / dns2socks / ipt2socks / microsocks / geoview / tcping"
-          echo "  现网在用（12-11 起随固件编入）：smartdns + luci-app-smartdns（AGH 的 :6053 上游）、"
-          echo "            rtp2httpd + luci-app-rtp2httpd（IPTV :5140）、iperf3"
+          echo "  现网在用（12-11 起随固件编入）：smartdns + luci-app-smartdns（AGH 的 :6053 上游）、iperf3"
           echo "  内核：随分支走（12-11 这次是 6.12.121），与已有配置无关"
           echo "=== WireGuard 内核模块定义（2026-12-01：依赖编进固件，本体手动装）==="
           # kmod 与内核 vermagic 绑定、现网 apk 源又不发布 kmod，
@@ -279,21 +268,12 @@ jobs:
                    CONFIG_PACKAGE_kmod-wireguard=y CONFIG_PACKAGE_kmod-crypto-lib-chacha20poly1305=y \
                    CONFIG_PACKAGE_kmod-crypto-lib-curve25519=y CONFIG_PACKAGE_kmod-udptunnel4=y \
                    CONFIG_PACKAGE_kmod-udptunnel6=y \
-                   CONFIG_PACKAGE_miniupnpd-nftables=y CONFIG_PACKAGE_luci-app-upnp=y \
-                   CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y CONFIG_PACKAGE_kmod-nft-nat=y \
+                   CONFIG_PACKAGE_kmod-nft-nat=y CONFIG_PACKAGE_kmod-nf-nat=y \
                    CONFIG_PACKAGE_smartdns=y CONFIG_PACKAGE_luci-app-smartdns=y \
-                   CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y \
-                   CONFIG_PACKAGE_rtp2httpd=y CONFIG_PACKAGE_luci-app-rtp2httpd=y \
-                   CONFIG_PACKAGE_luci-i18n-rtp2httpd-zh-cn=y CONFIG_PACKAGE_iperf3=y; do
+                   CONFIG_PACKAGE_luci-i18n-smartdns-zh-cn=y CONFIG_PACKAGE_iperf3=y; do
             if grep -qx "$s" .config; then echo "OK   $s"; else echo "MISS $s"; miss=1; fi
           done
           [ "$miss" -eq 0 ] || { echo "::error::关键包未进入 .config，立即终止"; exit 1; }
-          echo "=== 断言 2a：UPnP 只能选 nftables 变体（两个变体 CONFLICTS，都选会打架）==="
-          if grep -qx 'CONFIG_PACKAGE_miniupnpd-iptables=y' .config; then
-            echo "::error::miniupnpd-iptables 被选中：本机是 fw4(nft)，且与 miniupnpd-nftables CONFLICTS，立即终止"; exit 1
-          else
-            echo "OK   miniupnpd-iptables 未选中（fw4 场景应走 nftables 变体）"
-          fi
           echo "=== 断言 2b：旧的 AGH 前端和 adguardhome 本体包不得被选中 ==="
           # 旧的 luci-app-adguardhome 与 lite 的 CONFLICTS 冲突；adguardhome 包会带一份二进制和
           # /etc/init.d/adguardhome，跟 lite 抢 :53、抢启动顺序。两者都必须为 n。
@@ -494,7 +474,7 @@ jobs:
           find "$B" -maxdepth 1 -type f \( -name '*.bin' -o -name '*.ubi' -o -name '*.manifest' \) \
             -printf '%f (%s bytes)\n' | sort
           echo "=== manifest 复核：关键 kmod / 新编入的包 / 是否混入代理应用 ==="
-          grep -iE 'kmod-(tun|inet-diag|netlink-diag|nft-tproxy|nft-socket)|homeproxy|passwall|openclash|smartdns|rtp2httpd|iperf3|sing-box|ruby' "$B"/*.manifest \
+          grep -iE 'kmod-(tun|inet-diag|netlink-diag|nft-tproxy|nft-socket)|homeproxy|passwall|openclash|smartdns|iperf3|sing-box|ruby' "$B"/*.manifest \
             || echo '(manifest 无匹配，请回看上方 MISS 报告)'
           echo "=== 固件里不应有任何代理前端/协议核心（Passwall 12-01 卸载；OpenClash 12-19 撤出）==="
           if grep -E '^(luci-app-(passwall|homeproxy|nikki|openclash)|luci-i18n-passwall[^ ]*|xray-core|sing-box|hysteria|geoview|mihomo) ' "$B"/*.manifest; then
@@ -502,9 +482,9 @@ jobs:
           else
             echo "OK   无 Passwall / OpenClash / HomeProxy / Nikki / 协议核心"
           fi
-          echo "=== 12-11 新编入的包必须在（SmartDNS 是 AGH 的 :6053 上游，IPTV 与测速同理）==="
+          echo "=== 新编入的包必须在（SmartDNS 是 AGH 的 :6053 上游，测速同理）==="
           miss_pkg=0
-          for p in smartdns luci-app-smartdns rtp2httpd luci-app-rtp2httpd iperf3; do
+          for p in smartdns luci-app-smartdns iperf3; do
             if grep -qE "^$p " "$B"/*.manifest; then echo "OK   manifest 里有 $p"; else echo "::error::manifest 里没有 $p，config.seed 选了但没编进去"; miss_pkg=1; fi
           done
           [ "$miss_pkg" -eq 0 ] || exit 1
@@ -541,19 +521,6 @@ jobs:
           else
             echo "OK   wireguard-tools / luci-proto-wireguard 都不在镜像里（按用户要求留给手动安装）"
           fi
-          echo "=== UPnP 复核（2026-12-03 用户要求编进固件）==="
-          if grep -qE '^miniupnpd-nftables ' "$B"/*.manifest; then
-            echo "OK   manifest 里有 miniupnpd-nftables"
-          elif grep -qE '^miniupnpd-iptables ' "$B"/*.manifest; then
-            echo "::error::manifest 里是 iptables 变体，与 fw4 不符（fw3 时代的写法），拒绝产出"; exit 1
-          else
-            echo "::error::manifest 里没有 miniupnpd，UPnP 没编进去"; exit 1
-          fi
-          if grep -qE '^luci-app-upnp ' "$B"/*.manifest; then
-            echo "OK   manifest 里有 luci-app-upnp（服务 → UPnP IGD & PCP/NAT-PMP）"
-          else
-            echo "::warning::luci-app-upnp 没进镜像，只能靠 uci 改 /etc/config/upnpd"
-          fi
           echo "=== files/ 覆盖核对（tailscale init 必须与设备一致：内核模式，无 --tun）==="
           if grep -q 'userspace-networking' "$GITHUB_WORKSPACE/libwrt/files/etc/init.d/tailscale"; then
             echo "::warning::files 里的 tailscale init 还带 userspace-networking，与设备（内核模式）不一致"
@@ -579,7 +546,6 @@ jobs:
             echo "- 代理前端：固件不编任何代理（Passwall/OpenClash/HomeProxy/Nikki 均撤出；代理 kmod 已预留，刷完可 apk add）"
             echo "- DNS：AGH 占 :53 -> SmartDNS 127.0.0.1:6053 -> 国内公共 DNS（直连，无 fake-ip 上游）"
             echo "  /lan/ 走 dnsmasq :1745（localuse=1）；AGH 缓存上限 300s（files/etc/uci-defaults/98-agh-cache-ttl）"
-            echo "- IPTV：rtp2httpd :5140（湖南电信组播转 HTTP）"
             echo "- 网络：单臂旁路由，lan 192.168.1.121/24 网关 192.168.1.1，"
             echo "  firewall 只有 lan zone + tailscale zone（无 wan zone、无 masq）"
             echo "- 远程：Tailscale 内核模式，节点 ax3600-gw（100.113.93.12），宣告 192.168.1.0/24"
@@ -595,10 +561,6 @@ jobs:
             echo "### 代理前端（未编入固件）"
             echo "- Passwall / OpenClash / HomeProxy / Nikki 与协议核心（xray/sing-box/hysteria/geoview/mihomo）均不进镜像。"
             echo "- 后续要装在设备上 apk add；代理所需 kmod（tun / nft-tproxy / inet-diag 等）已随固件编入。"
-            echo ""
-            echo "### IPTV（2026-12-11 起编进固件）"
-            echo "- rtp2httpd 3.16.0（openwrt video feed）+ luci-app-rtp2httpd + 中文包，监听 :5140。"
-            echo "- 频道表在 /etc/rtp2httpd.d/iptv.m3u（湖南长沙电信 IPTV，组播转 HTTP），/etc 下刷机保留。"
             echo ""
             echo "### 网络调优（2026-12-01 新增，随固件走）"
             echo "- /etc/sysctl.conf：BBR（tcp_congestion_control=bbr）、IPv6 RA、关闭 ICMP redirect"
@@ -634,14 +596,6 @@ jobs:
             echo "    apk add wireguard-tools luci-proto-wireguard"
             echo "  （现网源不发布任何 kmod，所以只有内核模块编进镜像，这条命令才可能成功）"
             echo "- 装完确认：\`lsmod | grep wireguard\`、\`wg --version\`；LuCI 里「网络 → 接口 → 添加 → WireGuard VPN」。"
-            echo ""
-            echo "### UPnP（2026-12-03 起编进固件）"
-            echo "- 包：miniupnpd-nftables（fw4 变体）+ luci-app-upnp + 中文包；kmod-nft-nat / kmod-nf-nat。"
-            echo "- 【没选】miniupnpd-iptables：那是 fw3 的变体，与 nftables 版 CONFLICTS，两个都选会冲突。"
-            echo "- 状态：/etc/config/upnpd 里 enabled='0'（旧镜像残留的配置），刷完默认不开。"
-            echo "- 开之前注意拓扑：本机是单臂旁路由，没有 wan zone、没有 masq，external_iface 也没设。"
-            echo "  miniupnpd 要求外网接口与 internal_iface(lan) 不同，否则起不来。"
-            echo "  真要用（比如做主路由 NAT），先 uci set upnpd.config.external_iface=<接口> 再 enabled=1。"
             echo ""
             echo "### files/ 覆盖（脚本与 CGI 不再依赖白名单）"
             echo "- AGH 补内核脚本、六个 /usr/bin 脚本、flashnow CGI、tailscale config+init、"

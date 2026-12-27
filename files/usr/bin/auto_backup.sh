@@ -3,7 +3,7 @@
 # 2026-11-10 修订：排除可重下的大文件；BusyBox tar 用 -X 清单
 # 2026-11-25 修订：AGH 数据目录迁到插件规范的 /etc/AdGuardHome，同步排除路径
 # 2026-12-11 修订：passwall 已卸载，从打包/排除清单移除（缺失路径曾导致 BusyBox tar 整体失败）
-# 2026-12-22 修订：补入 SideStore 回环脚本与 nft 规则
+# 2026-12-27 修订：SideStore 回环与 rtp2httpd(IPTV) 已退役，从打包清单移除
 DEST=/root/backup
 STAMP=$(date +%Y%m%d)
 EXCL=/tmp/backup-excl.list
@@ -21,8 +21,7 @@ cd / || exit 1
 if ! tar -czf "$DEST/config-$STAMP.tar.gz" -X "$EXCL" \
 	etc/config etc/passwd etc/shadow etc/crontabs etc/rc.local \
 	etc/dropbear etc/smartdns etc/AdGuardHome.yaml etc/AdGuardHome \
-	etc/sysctl.conf \
-	etc/sidestore-loopback.sh etc/sidestore-loopback.nft
+	etc/sysctl.conf
 then
 	logger -t auto_backup "备份失败：tar 返回非 0"
 	rm -f "$DEST/config-$STAMP.tar.gz"
