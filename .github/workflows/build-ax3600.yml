@@ -98,9 +98,7 @@ jobs:
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
-                   files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
-                   files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
-                   files/usr/bin/wm.sh \
+                   files/usr/bin/ts_monitor.sh files/usr/bin/wm.sh \
                    files/www/cgi-bin/flashnow; do
             if [ -x "$GITHUB_WORKSPACE/libwrt/$f" ]; then echo "OK   +x $f"; else echo "::error::$f 没有执行权限"; bad=1; fi
           done
@@ -109,9 +107,7 @@ jobs:
                    files/etc/uci-defaults/99-zzz-side-router-cleanup \
                    files/etc/uci-defaults/95-tailscale-net \
                    files/usr/bin/agh_watchdog.sh files/usr/bin/auto_backup.sh \
-                   files/usr/bin/ipv6_gw_pin.sh files/usr/bin/ipv6_rs_trigger.sh \
-                   files/usr/bin/ts_monitor.sh files/usr/bin/ts_watchdog.sh \
-                   files/usr/bin/wm.sh \
+                   files/usr/bin/ts_monitor.sh files/usr/bin/wm.sh \
                    files/www/cgi-bin/flashnow; do
             sh -n "$GITHUB_WORKSPACE/libwrt/$f" && echo "OK   sh -n $f"
           done
